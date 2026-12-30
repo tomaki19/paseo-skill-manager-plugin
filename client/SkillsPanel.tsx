@@ -144,7 +144,7 @@ function SkillRow({
         {entry.managed ? (
           <>
             <Btn title={toggleLabel} onPress={() => onToggle(entry, toggleTo)} theme={theme} disabled={busy} />
-            {entry.source.kind !== "bundled" ? (
+            {entry.source.kind === "git" || entry.source.kind === "local" ? (
               <Btn title="Update" onPress={() => onUpdate(entry.name)} theme={theme} disabled={busy} />
             ) : null}
           </>
@@ -486,11 +486,12 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
       name: entry.name,
       enabled,
       projectRoot: entry.scopeKind === "projects" ? (currentRoot ?? undefined) : undefined,
+      locationDir: entry.locations[0]?.dir,
     });
   };
 
   const onAdopt = (entry: SkillEntry) => {
-    adoptMutation.mutate({ name: entry.name, path: entry.path });
+    adoptMutation.mutate({ name: entry.name, path: entry.path, locationDir: entry.locations[0]?.dir });
   };
 
   return (
@@ -653,6 +654,7 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
                 removeMutation.mutate({
                   name: confirmRemove.name,
                   path: confirmRemove.managed ? confirmRemove.path : undefined,
+                  locationDir: confirmRemove.locations[0]?.dir,
                   confirmExternal: !confirmRemove.managed,
                 })
               }

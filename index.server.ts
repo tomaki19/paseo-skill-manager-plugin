@@ -119,6 +119,7 @@ export default function contribute(server: PluginServerContext) {
       name: input.name,
       path: input.path,
       allProjectRoots: projects.map((project) => project.rootPath),
+      locationDir: input.locationDir,
     });
   });
 
@@ -128,6 +129,7 @@ export default function contribute(server: PluginServerContext) {
     const result = await store.remove({
       name: input.name,
       path: input.path,
+      locationDir: input.locationDir,
       confirmExternal: input.confirmExternal,
       allProjectRoots: projects.map((project) => project.rootPath),
     });
@@ -141,6 +143,7 @@ export default function contribute(server: PluginServerContext) {
       name: input.name,
       enabled: input.enabled,
       projectRoot: input.projectRoot,
+      locationDir: input.locationDir,
       allProjectRoots: projects.map((project) => project.rootPath),
     });
   });

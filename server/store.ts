@@ -9,6 +9,16 @@ export type GlobalScope = { kind: "global" };
 export type ProjectsScope = { kind: "projects"; projectRoots: string[] };
 export type SkillScope = GlobalScope | ProjectsScope;
 
+/** One link the plugin owns for a skill, with the location that owns it. */
+export interface SkillLink {
+  /** Absolute link path (any basename — adopted folders keep theirs). */
+  path: string;
+  /** Owning project root; null for global-dir links or extra (worktree) locations. */
+  projectRoot: string | null;
+  /** Which scan found it: a global home dir, a project dir, or an extra dir (worktree). */
+  kind: "global" | "project" | "extra";
+}
+
 export interface ManagedSkillRecord {
   name: string;
   source: Extract<SkillSource, { kind: "git" | "local" | "adopted" }>;
@@ -17,8 +27,8 @@ export interface ManagedSkillRecord {
   lastUpdatedAt: string | null;
   /** Git head at the last update, used to detect changes. */
   head: string | null;
-  /** Every link path this plugin created for the skill (exact paths, any basename). */
-  links?: string[];
+  /** Every link this plugin owns for the skill; survives disable so enable restores the same paths. */
+  links?: SkillLink[];
 }
 
 interface Registry {
@@ -195,7 +205,15 @@ export class SkillsStore {
     const candidate = parsed as Registry;
     this.registry = {
       version: 1,
-      skills: Array.isArray(candidate?.skills) ? candidate.skills : [],
+      skills: (Array.isArray(candidate?.skills) ? candidate.skills : []).map((skill) => ({
+        ...skill,
+        // Legacy manifests stored plain paths; treat them as extra locations.
+        links: Array.isArray(skill.links)
+          ? skill.links.map((link) =>
+              typeof link === "string" ? { path: link, projectRoot: null, kind: "extra" as const } : link,
+            )
+          : undefined,
+      })),
     };
     return structuredClone(this.registry);
   }
@@ -285,23 +303,25 @@ export class SkillsStore {
   }
 
   /**
-   * Links (or relinks) `<dir>/<linkName>` to `skillDir`. Only a symlink that
-   * already points at `skillDir` is accepted; anything else is reported as a
-   * warning and left alone, so links the plugin did not create survive.
+   * Links (or relinks) `linkPath` to `skillDir`. Only a symlink that already
+   * points at `skillDir` is accepted; anything else is reported as a warning
+   * and left alone, so links the plugin did not create survive. `created`
+   * distinguishes a freshly created link from an already-correct one — only a
+   * created link needs an undo.
    */
-  private async linkSkill(linkPath: string, skillDir: string): Promise<string | null> {
+  private async linkSkill(linkPath: string, skillDir: string): Promise<{ warning: string | null; created: boolean }> {
     await fs.mkdir(path.dirname(linkPath), { recursive: true });
     const existing = await fs.lstat(linkPath).catch(() => null);
     if (existing?.isSymbolicLink()) {
-      if (await this.linkIsOwned(linkPath, skillDir)) return null;
+      if (await this.linkIsOwned(linkPath, skillDir)) return { warning: null, created: false };
       const currentReal = await fs.realpath(linkPath).catch(() => null);
-      return `${linkPath} already links to ${currentReal ?? "a missing target"}; not touched`;
+      return { warning: `${linkPath} already links to ${currentReal ?? "a missing target"}; not touched`, created: false };
     }
     if (existing) {
-      return `${linkPath} already exists and is not a managed link; skipped`;
+      return { warning: `${linkPath} already exists and is not a managed link; skipped`, created: false };
     }
     await fs.symlink(skillDir, linkPath, "dir");
-    return null;
+    return { warning: null, created: true };
   }
 
   /**
@@ -321,11 +341,11 @@ export class SkillsStore {
 
   /**
    * Unlinks the record's owned links. Scope "all" covers the global
-   * directories, every known project's directories and the record's own
-   * links[] manifest; a projectRoots restriction covers only those projects
-   * (plus links[] paths inside them), so "disable here" cannot touch other
-   * projects. Registers one undo per removed link (exact path, exact target)
-   * on the transaction.
+   * directories, every known project's directories and the whole manifest; a
+   * projectRoots restriction covers only those projects' directories plus
+   * manifest links owned by exactly those roots (never a nested project or an
+   * external worktree). Registers one undo per removed link on the
+   * transaction; the manifest survives so enable can restore the paths.
    */
   private async unlinkRecordTxn(
     record: ManagedSkillRecord,
@@ -334,29 +354,39 @@ export class SkillsStore {
   ): Promise<string[]> {
     const ownedTarget = await this.realSkillTarget(record);
     const warnings: string[] = [];
-    const candidates = new Set<string>();
+    const candidates = new Map<string, string>(); // resolved path -> basename to use
     if (scope.kind === "all") {
-      for (const dir of this.globalDirs()) candidates.add(path.join(dir, record.name));
+      for (const dir of this.globalDirs()) {
+        const linkPath = path.join(dir, record.name);
+        candidates.set(path.resolve(linkPath), record.name);
+      }
       for (const root of scope.projectRoots) {
-        for (const dir of this.projectDirs(root)) candidates.add(path.join(dir, record.name));
+        for (const dir of this.projectDirs(root)) {
+          const linkPath = path.join(dir, record.name);
+          candidates.set(path.resolve(linkPath), record.name);
+        }
+      }
+      for (const link of record.links ?? []) {
+        candidates.set(path.resolve(link.path), path.basename(link.path));
       }
     } else {
       for (const root of scope.projectRoots) {
-        for (const dir of this.projectDirs(root)) candidates.add(path.join(dir, record.name));
+        for (const dir of this.projectDirs(root)) {
+          const linkPath = path.join(dir, record.name);
+          candidates.set(path.resolve(linkPath), record.name);
+        }
+        // Only links owned by exactly this project root; never a nested
+        // project's links, never an external worktree location.
+        for (const link of record.links ?? []) {
+          if (link.kind === "project" && link.projectRoot !== null && path.resolve(link.projectRoot) === path.resolve(root)) {
+            candidates.set(path.resolve(link.path), path.basename(link.path));
+          }
+        }
       }
     }
-    for (const link of record.links ?? []) {
-      const resolved = path.resolve(link);
-      const inScope =
-        scope.kind === "all" ||
-        scope.projectRoots.some((root) => resolved.startsWith(path.resolve(root) + path.sep));
-      if (inScope) candidates.add(resolved);
-    }
-    for (const linkPath of [...candidates].sort()) {
+    for (const [linkPath, basename] of [...candidates].sort()) {
       const result = await this.unlinkSkill(linkPath, ownedTarget);
       if (result.removed) {
-        // links[] is a manifest of where this skill's links belong; it is kept
-        // intact on disable so a later enable restores the same paths.
         await txn.step(
           async () => undefined,
           async () => {
@@ -365,44 +395,83 @@ export class SkillsStore {
         );
       }
       if (result.skipped) warnings.push(result.skipped);
+      void basename;
     }
     return warnings;
   }
 
   /**
-   * Links the record per its scope and its recorded links[] manifest (so
-   * adopted or worktree links with a different basename come back exactly
-   * where they were). Registers one undo per created link on the transaction.
+   * Links the record per its scope (or only the given projects) and replays
+   * the manifest links owned by that same scope — so adopted worktree links
+   * and links with a different basename come back exactly where they were.
+   * Registers one undo per CREATED link; an already-correct link gets none, so
+   * a later failure never deletes links that already worked.
    */
-  private async linkRecordTxn(record: ManagedSkillRecord, txn: Txn): Promise<string[]> {
+  private async linkRecordTxn(
+    record: ManagedSkillRecord,
+    txn: Txn,
+    projectRoots?: string[],
+  ): Promise<string[]> {
     const warnings: string[] = [];
     const skillDir = await this.realSkillTarget(record);
-    const apply = async (linkPath: string) => {
+    const apply = async (linkPath: string, owner: string | null, kind: SkillLink["kind"], manifest: boolean) => {
       const resolved = path.resolve(linkPath);
-      const warning = await this.linkSkill(resolved, skillDir);
+      if (manifest) {
+        // A manifest location may have vanished (deleted worktree or project);
+        // never recreate its directory tree.
+        const parentLive = await fs.stat(path.dirname(resolved)).then(() => true).catch(() => false);
+        if (!parentLive) {
+          warnings.push(`Skipped ${resolved}: the location no longer exists`);
+          return;
+        }
+      }
+      const { warning, created } = await this.linkSkill(resolved, skillDir);
       if (warning) {
         warnings.push(warning);
         return;
       }
-      if (!(record.links ?? []).some((link) => path.resolve(link) === resolved)) {
-        record.links = [...(record.links ?? []), resolved].sort();
+      if (!(record.links ?? []).some((link) => path.resolve(link.path) === resolved)) {
+        record.links = [...(record.links ?? []), { path: resolved, projectRoot: owner, kind }].sort((a, b) => a.path.localeCompare(b.path));
       }
-      await txn.step(
-        async () => undefined,
-        async () => {
-          const current = await fs.lstat(resolved).catch(() => null);
-          if (current?.isSymbolicLink() && (await this.linkIsOwned(resolved, skillDir))) await fs.unlink(resolved).catch(() => undefined);
-        },
-      );
+      if (created) {
+        await txn.step(
+          async () => undefined,
+          async () => {
+            const current = await fs.lstat(resolved).catch(() => null);
+            if (current?.isSymbolicLink() && (await this.linkIsOwned(resolved, skillDir))) await fs.unlink(resolved).catch(() => undefined);
+          },
+        );
+      }
     };
+    if (projectRoots !== undefined) {
+      for (const root of projectRoots) {
+        for (const dir of this.projectDirs(root)) await apply(path.join(dir, record.name), root, "project", false);
+        for (const link of record.links ?? []) {
+          if (link.kind === "project" && link.projectRoot !== null && path.resolve(link.projectRoot) === path.resolve(root)) {
+            await apply(link.path, link.projectRoot, "project", true);
+          }
+        }
+      }
+      return warnings;
+    }
     if (record.scope.kind === "global") {
-      for (const dir of this.globalDirs()) await apply(path.join(dir, record.name));
+      for (const dir of this.globalDirs()) await apply(path.join(dir, record.name), null, "global", false);
+      for (const link of record.links ?? []) {
+        if (link.kind !== "global") await apply(link.path, link.projectRoot, link.kind, true);
+      }
     } else {
       for (const root of record.scope.projectRoots) {
-        for (const dir of this.projectDirs(root)) await apply(path.join(dir, record.name));
+        for (const dir of this.projectDirs(root)) await apply(path.join(dir, record.name), root, "project", false);
+      }
+      for (const link of record.links ?? []) {
+        if (link.kind === "global") continue;
+        const linkRoot = link.kind === "project" ? link.projectRoot : null;
+        if (link.kind === "project" && linkRoot !== null && !record.scope.projectRoots.some((root) => path.resolve(root) === path.resolve(linkRoot))) {
+          continue;
+        }
+        await apply(link.path, link.projectRoot, link.kind, true);
       }
     }
-    for (const link of record.links ?? []) await apply(link);
     return warnings;
   }
 
@@ -557,11 +626,16 @@ export class SkillsStore {
       try {
       if (input.source.kind === "git" && advancedRepo) {
         // Every registered skill of this clone must survive the fetch (B5);
-        // all remaining checks run under clone-restore protection.
+        // all remaining checks run under clone-restore protection. The record
+        // being replaced is excluded: the add may be repairing a skill whose
+        // subpath moved within the repository.
         const repoDir = advancedRepo.repoDir;
         const skillDir = path.join(repoDir, input.source.subpath ?? "");
         assertWithin(repoDir, skillDir);
-        const missing = await this.firstBrokenCloneSkill(registry, repoDir);
+        const missing = await this.firstBrokenCloneSkill(
+          { version: 1, skills: registry.skills.filter((entry) => !(input.overwrite && entry.name === name)) },
+          repoDir,
+        );
         if (missing !== null) {
           throw new Error(`"${missing}" is gone from the upstream of this repository`);
         }
@@ -583,10 +657,17 @@ export class SkillsStore {
         throw new Error(`A managed skill named "${name}" already exists`);
       }
 
-      // When replacing, merge the scopes: a skill installed in project A must
-      // not disappear because it was re-added from project B.
+      // When replacing, merge the scopes AND the manifest: a skill installed
+      // in project A (or adopted into a worktree) must not disappear because
+      // it was re-added from project B.
       let scope = input.scope;
       if (existing) {
+        for (const link of existing.links ?? []) {
+          const linkRoot = link.kind === "project" ? link.projectRoot : null;
+          if (linkRoot !== null && scope.kind === "projects" && !scope.projectRoots.some((root) => path.resolve(root) === path.resolve(linkRoot))) {
+            scope = { kind: "projects", projectRoots: [...scope.projectRoots, linkRoot].sort() };
+          }
+        }
         if (scope.kind === "projects" && existing.scope.kind === "projects") {
           scope = {
             kind: "projects",
@@ -643,7 +724,7 @@ export class SkillsStore {
             input.source.kind === "git"
               ? await gitExec(["rev-parse", "HEAD"], this.repoDirFor(input.source.url, input.source.ref ?? null)).catch(() => null)
               : null,
-          links: [],
+          links: existing ? (existing.links ?? []).map((link) => ({ ...link })) : [],
         };
 
         if (existing) {
@@ -756,7 +837,7 @@ export class SkillsStore {
         // with an owned link. Each undo is registered before its step.
         const projectRoots = new Set<string>();
         let globalSeen = false;
-        const newLinks: string[] = [];
+        const newLinks: SkillLink[] = [];
         for (const candidate of candidates) {
           const owned = path.resolve(finalDir);
           if (candidate.isSymlink) {
@@ -775,7 +856,7 @@ export class SkillsStore {
                 await fs.symlink(previousTarget, linkPath, "dir").catch(() => undefined);
               },
             );
-            newLinks.push(path.resolve(linkPath));
+            newLinks.push({ path: path.resolve(linkPath), projectRoot: candidate.scan.projectRoot, kind: candidate.scan.kind === "global" ? "global" : candidate.scan.projectRoot ? "project" : "extra" });
           } else {
             const linkPath = candidate.linkPath;
             let backup: string | null = null;
@@ -801,7 +882,7 @@ export class SkillsStore {
               },
             );
             warnings.push(`Original copy of "${name}" backed up at ${backup}`);
-            newLinks.push(path.resolve(linkPath));
+            newLinks.push({ path: path.resolve(linkPath), projectRoot: candidate.scan.projectRoot, kind: candidate.scan.kind === "global" ? "global" : candidate.scan.projectRoot ? "project" : "extra" });
           }
           if (candidate.scan.kind === "global") globalSeen = true;
           else if (candidate.scan.projectRoot) projectRoots.add(candidate.scan.projectRoot);
@@ -954,10 +1035,17 @@ export class SkillsStore {
       const next: Registry = registry;
       const txn = new Txn();
       try {
-        if (input.projectRoot && record.scope.kind === "projects") {
-          // Per-project toggle: only that project's links are touched.
+        if (input.projectRoot && record.scope.kind === "projects" && record.scope.projectRoots.length > 0) {
+          // Per-project toggle: only that project's links are touched, and an
+          // enable makes the scope remember the project (blocker 3). A skill
+          // adopted only in extra locations (no project roots) falls through
+          // to the whole-skill operations below.
           if (input.enabled) {
-            warnings.push(...(await this.linkRecordTxnForProjects(record, [input.projectRoot], txn)));
+            warnings.push(...(await this.linkRecordTxn(record, txn, [input.projectRoot])));
+            record.scope = {
+              kind: "projects",
+              projectRoots: [...new Set([...record.scope.projectRoots, input.projectRoot])].sort(),
+            };
           } else {
             warnings.push(...(await this.unlinkRecordTxn(record, { kind: "projects", projectRoots: [input.projectRoot] }, txn)));
           }
@@ -966,7 +1054,10 @@ export class SkillsStore {
           // project scope; global visibility cannot be overridden per project.
           warnings.push(...(await this.unlinkRecordTxn(record, { kind: "all", projectRoots: await this.knownProjectRoots(next) }, txn)));
           record.scope = { kind: "projects", projectRoots: [input.projectRoot] };
-          warnings.push(...(await this.linkRecordTxn(record, txn)));
+          // The manifest's global and extra links are dropped: the skill is
+          // now visible only in the chosen project.
+          record.links = (record.links ?? []).filter((link) => link.kind === "project");
+          warnings.push(...(await this.linkRecordTxn(record, txn, [input.projectRoot])));
           warnings.push(`"${record.name}" switched from global to per-project scope`);
         } else if (!input.enabled) {
           const live = await this.countOwnedLinks(record);
@@ -989,34 +1080,6 @@ export class SkillsStore {
       }
       return { ok: true, warnings };
     });
-  }
-
-  /** Links a record into specific projects only, recording the links. */
-  private async linkRecordTxnForProjects(record: ManagedSkillRecord, projectRoots: string[], txn: Txn): Promise<string[]> {
-    const warnings: string[] = [];
-    const skillDir = await this.realSkillTarget(record);
-    for (const root of projectRoots) {
-      for (const dir of this.projectDirs(root)) {
-        const linkPath = path.join(dir, record.name);
-        const warning = await this.linkSkill(linkPath, skillDir);
-        if (warning) {
-          warnings.push(warning);
-          continue;
-        }
-        const resolved = path.resolve(linkPath);
-        if (!(record.links ?? []).some((link) => path.resolve(link) === resolved)) {
-          record.links = [...(record.links ?? []), resolved].sort();
-        }
-        await txn.step(
-          async () => undefined,
-          async () => {
-            const current = await fs.lstat(resolved).catch(() => null);
-            if (current?.isSymbolicLink() && (await this.linkIsOwned(resolved, skillDir))) await fs.unlink(resolved).catch(() => undefined);
-          },
-        );
-      }
-    }
-    return warnings;
   }
 
   // ---------------------------------------------------------------------------
@@ -1227,7 +1290,17 @@ export class SkillsStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
       await copyDirFull(dir, backup);
-      await fs.rm(dir, { recursive: true, force: true });
+      try {
+        await fs.rm(dir, { recursive: true, force: true });
+      } catch (rmError) {
+        // The copy is complete; put the original back and fail cleanly
+        // instead of leaving it half deleted (round-5 blocker 4).
+        await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        await fs.rename(backup, dir).catch(() => undefined);
+        throw new Error(
+          `Could not move ${dir} into the backup: ${rmError instanceof Error ? rmError.message : String(rmError)}; the original was restored`,
+        );
+      }
     }
     return backup;
   }
@@ -1248,8 +1321,8 @@ export class SkillsStore {
     const ownedTarget = await this.realSkillTarget(record);
     let count = 0;
     for (const link of record.links ?? []) {
-      const existing = await fs.lstat(link).catch(() => null);
-      if (existing?.isSymbolicLink() && (await this.linkIsOwned(link, ownedTarget))) count += 1;
+      const existing = await fs.lstat(link.path).catch(() => null);
+      if (existing?.isSymbolicLink() && (await this.linkIsOwned(link.path, ownedTarget))) count += 1;
     }
     return count;
   }

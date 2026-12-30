@@ -1,31 +1,29 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
 import { TextInput } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { skillsSettingsDefinition, type SkillsSettings } from "../shared/settings";
 
+interface Draft {
+  values: SkillsSettings;
+  /** The revision the draft was captured against; Save validates against it. */
+  revision: string;
+  rawGlobalTargets: string;
+  rawProjectTargets: string;
+}
+
 export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
   const settings = useSettings(skillsSettingsDefinition);
-  const [draft, setDraft] = useState<SkillsSettings | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
 
-  if (settings.status === "loading") {
-    return (
-      <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
-        <Text style={{ color: theme.colors.foregroundMuted }}>Loading settings…</Text>
-      </View>
-    );
-  }
-  if (settings.status !== "ready") {
-    return (
-      <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
-        <Text style={{ color: theme.colors.statusDanger }}>Settings error: {settings.error}</Text>
-      </View>
-    );
-  }
-
-  const values = draft ?? settings.values;
-  const update = (patch: Partial<SkillsSettings>) => setDraft({ ...values, ...patch });
+  // When the saved document changes underneath (another client saved), drop a
+  // draft that was captured against an older revision so Save cannot clobber it.
+  useEffect(() => {
+    if (draft && settings.status === "ready" && settings.revision !== draft.revision) {
+      setDraft(null);
+    }
+  }, [draft, settings]);
 
   const inputStyle = {
     color: theme.colors.foreground,
@@ -37,6 +35,64 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
     fontSize: theme.fontSize?.sm ?? 12,
   } as const;
 
+  if (settings.status === "loading") {
+    return (
+      <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+        <Text style={{ color: theme.colors.foregroundMuted }}>Loading settings…</Text>
+      </View>
+    );
+  }
+  if (settings.status === "error") {
+    return (
+      <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+        <Text style={{ color: theme.colors.statusDanger }}>Settings error: {settings.error}</Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void settings.reload()}
+          style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border, marginTop: 12, alignSelf: "flex-start" }}
+        >
+          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>Retry</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  if (settings.status === "invalid") {
+    return (
+      <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+        <Text style={{ color: theme.colors.statusDanger }}>Invalid stored settings: {settings.error}</Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            void settings.reset().then(() => setDraft(null));
+          }}
+          style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border, marginTop: 12, alignSelf: "flex-start" }}
+        >
+          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>Reset to defaults</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const editDraft: Draft =
+    draft ?? {
+      values: settings.values,
+      revision: settings.revision,
+      rawGlobalTargets: settings.values.globalTargets.join("\n"),
+      rawProjectTargets: settings.values.projectTargets.join("\n"),
+    };
+  const { values } = editDraft;
+  const update = (patch: Partial<SkillsSettings>) =>
+    setDraft({ ...editDraft, values: { ...values, ...patch } });
+
+  const parsedGlobalTargets = editDraft.rawGlobalTargets.split("\n").map((line) => line.trim()).filter(Boolean);
+  const parsedProjectTargets = editDraft.rawProjectTargets.split("\n").map((line) => line.trim()).filter(Boolean);
+  const canSave =
+    !settings.saving &&
+    parsedGlobalTargets.length > 0 &&
+    parsedProjectTargets.length > 0 &&
+    values.autoUpdate.intervalMinutes >= 5 &&
+    values.autoUpdate.intervalMinutes <= 10080;
+
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: 24, gap: 16 }}>
       <View>
@@ -44,9 +100,7 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
         <Pressable
           accessibilityRole="checkbox"
           accessibilityState={{ checked: values.autoUpdate.enabled }}
-          onPress={() =>
-            update({ autoUpdate: { ...values.autoUpdate, enabled: !values.autoUpdate.enabled } })
-          }
+          onPress={() => update({ autoUpdate: { ...values.autoUpdate, enabled: !values.autoUpdate.enabled } })}
           style={{ flexDirection: "row", marginTop: 8 }}
         >
           <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
@@ -85,8 +139,8 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
           Relative to the home directory, one per line.
         </Text>
         <TextInput
-          value={values.globalTargets.join("\n")}
-          onChangeText={(text) => update({ globalTargets: text.split("\n").map((line) => line.trim()).filter(Boolean) })}
+          value={editDraft.rawGlobalTargets}
+          onChangeText={(text) => setDraft({ ...editDraft, rawGlobalTargets: text })}
           multiline
           style={{ ...inputStyle, marginTop: 4, minHeight: 60 }}
         />
@@ -99,8 +153,8 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
           Relative to each project root, one per line.
         </Text>
         <TextInput
-          value={values.projectTargets.join("\n")}
-          onChangeText={(text) => update({ projectTargets: text.split("\n").map((line) => line.trim()).filter(Boolean) })}
+          value={editDraft.rawProjectTargets}
+          onChangeText={(text) => setDraft({ ...editDraft, rawProjectTargets: text })}
           multiline
           style={{ ...inputStyle, marginTop: 4, minHeight: 60 }}
         />
@@ -108,16 +162,23 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
       <View style={{ flexDirection: "row", gap: 12 }}>
         <Pressable
           accessibilityRole="button"
+          disabled={!canSave}
           onPress={() => {
-            void settings.save(values, settings.revision).then((saved) => {
-              if (saved) setDraft(null);
-            });
+            void settings
+              .save(
+                { ...values, globalTargets: parsedGlobalTargets, projectTargets: parsedProjectTargets },
+                editDraft.revision,
+              )
+              .then((saved) => {
+                if (saved) setDraft(null);
+              });
           }}
           style={{
             paddingHorizontal: 12,
             paddingVertical: 6,
             borderRadius: 6,
             backgroundColor: theme.colors.accent,
+            opacity: canSave ? 1 : 0.4,
           }}
         >
           <Text style={{ color: theme.colors.accentForeground, fontSize: theme.fontSize?.sm ?? 12 }}>

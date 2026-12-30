@@ -357,7 +357,7 @@ function AddSkillForm({
               scope: globalScope
                 ? { kind: "global" }
                 : { kind: "projects", projectRoots: selectedRoots },
-              overwrite: true,
+              overwrite: false,
             })
           }
         />
@@ -371,6 +371,10 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
   const queryClient = useQueryClient();
   const [showAdd, setShowAdd] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<SkillEntry | null>(null);
+  const [conflict, setConflict] = useState<{
+    source: { kind: "git"; url: string; ref?: string; subpath?: string } | { kind: "local"; path: string };
+    scope: { kind: "global" } | { kind: "projects"; projectRoots: string[] };
+  } | null>(null);
 
   const listSkills = useRpc(skillsListRpc);
   const addSkill = useRpc(skillAddRpc);
@@ -396,17 +400,23 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
   const addMutation = useMutation({
     mutationFn: addSkill,
     onSuccess: (result) => {
-      toast.show(result.warnings.length > 0 ? `Added ${result.name} (with warnings)` : `Added ${result.name}`);
+      toast.show(
+        result.warnings.length > 0 ? `Added ${result.name}: ${result.warnings.join("; ")}` : `Added ${result.name}`,
+      );
       setShowAdd(false);
+      setConflict(null);
       void invalidate();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error, variables) => {
+      if (error.message.includes("already exists")) setConflict(variables);
+      else toast.error(error.message);
+    },
   });
 
   const removeMutation = useMutation({
     mutationFn: removeSkill,
     onSuccess: (result) => {
-      toast.show(result.warnings.length > 0 ? `Removed (with warnings)` : "Removed");
+      toast.show(result.warnings.length > 0 ? `Removed: ${result.warnings.join("; ")}` : "Removed");
       setConfirmRemove(null);
       void invalidate();
     },
@@ -511,6 +521,18 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
           busy={addMutation.isPending}
         />
       ) : null}
+      {query.data?.warnings?.length ? (
+        <Text
+          style={{
+            color: theme.colors.statusWarning,
+            fontSize: theme.fontSize?.sm ?? 12,
+            paddingHorizontal: 12,
+            paddingVertical: 4,
+          }}
+        >
+          {query.data.warnings.join("; ")}
+        </Text>
+      ) : null}
       {query.isLoading ? (
         <Text style={{ color: theme.colors.foregroundMuted, padding: 12 }}>Loading skills…</Text>
       ) : query.isError ? (
@@ -556,6 +578,35 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
           }
         />
       )}
+      {conflict ? (
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            bottom: confirmRemove ? 96 : 0,
+            padding: 12,
+            backgroundColor: theme.colors.surface1,
+            borderTopWidth: 1,
+            borderTopColor: theme.colors.border,
+          }}
+        >
+          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
+            A managed skill with that name already exists. Replace it? Its current install locations are re-linked to
+            the new content.
+          </Text>
+          <View style={{ flexDirection: "row" }}>
+            <Btn
+              title="Replace"
+              theme={theme}
+              destructive
+              busy={addMutation.isPending}
+              onPress={() => addMutation.mutate({ ...conflict, overwrite: true })}
+            />
+            <Btn title="Cancel" theme={theme} onPress={() => setConflict(null)} />
+          </View>
+        </View>
+      ) : null}
       {confirmRemove ? (
         <View
           style={{
@@ -571,7 +622,13 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
         >
           <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
             Remove {confirmRemove.name}
-            {confirmRemove.managed ? "" : " (external: deletes its directory)"}?
+            {confirmRemove.managed ? "" : " (external)"}?
+          </Text>
+          <Text
+            numberOfLines={2}
+            style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 11, marginTop: 2 }}
+          >
+            {confirmRemove.managed ? confirmRemove.path : `Deletes ${confirmRemove.path} (a symlink only removes the link)`}
           </Text>
           <View style={{ flexDirection: "row" }}>
             <Btn
@@ -582,6 +639,7 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
               onPress={() =>
                 removeMutation.mutate({
                   name: confirmRemove.name,
+                  path: confirmRemove.path,
                   confirmExternal: !confirmRemove.managed,
                 })
               }

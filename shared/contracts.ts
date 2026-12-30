@@ -1,6 +1,19 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
+/** A git ref: plain branch or tag name, never a git option. */
+const safeRef = z
+  .string()
+  .refine((value) => value.length > 0 && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) && !value.includes(".."));
+
+/** A subpath inside a clone: relative, no "..", no backslashes. */
+const safeSubpath = z
+  .string()
+  .refine(
+    (value) =>
+      value.length > 0 && !value.startsWith("/") && !value.includes("\\") && !value.split("/").includes("..") && !value.includes("\0"),
+  );
+
 export const skillSourceSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("git"),
@@ -70,6 +83,8 @@ export const skillsListRpc = defineRpc({
     currentProjectRoot: z.string().nullable(),
     globalTargets: z.array(z.string()),
     projectTargets: z.array(z.string()),
+    /** Non-fatal problems, e.g. the project list could not be read. */
+    warnings: z.array(z.string()),
   }),
 });
 
@@ -86,8 +101,8 @@ export const skillAddRpc = defineRpc({
       z.object({
         kind: z.literal("git"),
         url: z.string().min(1),
-        ref: z.string().optional(),
-        subpath: z.string().optional(),
+        ref: safeRef.optional(),
+        subpath: safeSubpath.optional(),
       }),
       z.object({
         kind: z.literal("local"),
@@ -109,6 +124,8 @@ export const skillRemoveRpc = defineRpc({
   permissions: ["daemon.manage"],
   input: z.object({
     name: z.string(),
+    /** The exact entry path from the listing; picks one copy when several exist. */
+    path: z.string().optional(),
     /** Required to delete an unmanaged (external) skill directory. */
     confirmExternal: z.boolean().optional(),
   }),

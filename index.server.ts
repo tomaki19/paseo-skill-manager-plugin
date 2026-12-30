@@ -1,4 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import crypto from "node:crypto";
 import { SkillsStore } from "./server/store";
 import { DEFAULT_SETTINGS, skillsSettingsDefinition, type SkillsSettings } from "./shared/settings";
 import {
@@ -18,18 +19,25 @@ async function readSettingsOrDefault(
   return DEFAULT_SETTINGS;
 }
 
-async function listProjectRoots(paseo: PluginServerContext["paseo"]): Promise<
-  Array<{ id: string; displayName: string; rootPath: string }>
-> {
+/** Returns the daemon's projects, or a failure the caller surfaces as a warning. */
+async function listProjectRoots(
+  paseo: PluginServerContext["paseo"],
+): Promise<{ projects: Array<{ id: string; displayName: string; rootPath: string }>; error: string | null }> {
   try {
     const result = await paseo.projects.list();
-    return (result.projects ?? []).map((project) => ({
-      id: project.projectId,
-      displayName: project.projectDisplayName,
-      rootPath: project.projectRootPath,
-    }));
-  } catch {
-    return [];
+    return {
+      projects: (result.projects ?? []).map((project) => ({
+        id: project.projectId,
+        displayName: project.projectDisplayName,
+        rootPath: project.projectRootPath,
+      })),
+      error: null,
+    };
+  } catch (error) {
+    return {
+      projects: [],
+      error: `Could not list projects: ${error instanceof Error ? error.message : String(error)}`,
+    };
   }
 }
 
@@ -49,30 +57,45 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(skillsListRpc, async (input, context) => {
     await refreshTargets();
-    const projects = await listProjectRoots(context.paseo);
+    const { projects, error } = await listProjectRoots(context.paseo);
     let currentProjectRoot: string | null = null;
+    let workspaceDirectory: string | null = null;
     if (input.workspaceId) {
       try {
         const workspaces = await context.paseo.workspaces.list();
-        const entries = (workspaces as { entries?: Array<{ id?: string; workspaceDirectory?: string | null; projectRootPath?: string | null }> }).entries ?? [];
+        const entries =
+          (workspaces as {
+            entries?: Array<{ id?: string; workspaceDirectory?: string | null; projectRootPath?: string | null }>;
+          }).entries ?? [];
         const match = entries.find((workspace) => workspace.id === input.workspaceId) ?? null;
         if (match) {
-          currentProjectRoot = match.workspaceDirectory ?? match.projectRootPath ?? null;
+          // Toggles and scoping always use the project root; a worktree
+          // directory is scanned additionally so its own skills appear.
+          currentProjectRoot = match.projectRootPath ?? null;
+          workspaceDirectory = match.workspaceDirectory ?? null;
         }
       } catch {
-        currentProjectRoot = null;
+        workspaceDirectory = null;
       }
     }
+    const additionalProjectDirs =
+      workspaceDirectory && workspaceDirectory !== currentProjectRoot
+        ? [{ dir: workspaceDirectory, projectRoot: currentProjectRoot }]
+        : [];
     const entries = await store.list({
       projectRoot: currentProjectRoot,
       allProjectRoots: projects.map((project) => project.rootPath),
+      additionalProjectDirs,
     });
+    const warnings: string[] = [];
+    if (error) warnings.push(error);
     return {
       entries,
       projects,
       currentProjectRoot,
       globalTargets: currentTargets.globalTargets,
       projectTargets: currentTargets.projectTargets,
+      warnings,
     };
   });
 
@@ -83,9 +106,10 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(skillRemoveRpc, async (input) => {
     await refreshTargets();
-    const projects = await listProjectRoots(server.paseo);
+    const { projects } = await listProjectRoots(server.paseo);
     return store.remove({
       name: input.name,
+      path: input.path,
       confirmExternal: input.confirmExternal,
       allProjectRoots: projects.map((project) => project.rootPath),
     });
@@ -93,7 +117,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(skillSetEnabledRpc, async (input) => {
     await refreshTargets();
-    const projects = await listProjectRoots(server.paseo);
+    const { projects } = await listProjectRoots(server.paseo);
     return store.setEnabled({
       name: input.name,
       enabled: input.enabled,
@@ -107,9 +131,12 @@ export default function contribute(server: PluginServerContext) {
     return { results: await store.update(input.names) };
   });
 
-  // Auto-update loop: on each tick, update every managed git skill and notify
-  // when something changed. Local-source skills are only refreshed manually.
+  // Auto-update loop: on each tick, update managed git skills and notify when
+  // something changed. Local-source skills are only refreshed manually, since
+  // their source folder may be gone and they always "change" on re-copy.
   let timer: ReturnType<typeof setInterval> | null = null;
+  let generation = 0;
+  let disposed = false;
   let updating = false;
 
   async function runAutoUpdate(): Promise<void> {
@@ -117,8 +144,8 @@ export default function contribute(server: PluginServerContext) {
     updating = true;
     try {
       const values = await readSettingsOrDefault(settings);
-      if (!values.autoUpdate.enabled) return;
-      const results: SkillUpdateResult[] = await store.update(undefined);
+      if (!values.autoUpdate.enabled || disposed) return;
+      const results: SkillUpdateResult[] = await store.update(await store.gitSkillNames());
       const changed = results.filter((result) => result.status === "updated");
       const failed = results.filter((result) => result.status === "failed");
       if (values.autoUpdate.notify && (changed.length > 0 || failed.length > 0)) {
@@ -129,7 +156,7 @@ export default function contribute(server: PluginServerContext) {
         await server.notifications.send({
           title: "Skills auto-update",
           body: lines.join("\n"),
-          key: `skills-auto-update-${changed.map((result) => result.name).join(",")}-${failed.map((result) => result.name).join(",")}`,
+          key: `skills-auto-update-${crypto.createHash("sha256").update(lines.join("|")).digest("hex").slice(0, 12)}`,
         });
       }
     } catch (error) {
@@ -140,21 +167,26 @@ export default function contribute(server: PluginServerContext) {
   }
 
   function scheduleAutoUpdate(): void {
+    const current = ++generation;
     if (timer) {
       clearInterval(timer);
       timer = null;
     }
-    void readSettingsOrDefault(settings).then((values) => {
-      if (!values.autoUpdate.enabled) return;
-      timer = setInterval(() => void runAutoUpdate(), values.autoUpdate.intervalMinutes * 60_000);
-      void runAutoUpdate();
-    });
+    readSettingsOrDefault(settings)
+      .then((values) => {
+        if (disposed || current !== generation || !values.autoUpdate.enabled) return;
+        timer = setInterval(() => void runAutoUpdate(), values.autoUpdate.intervalMinutes * 60_000);
+        void runAutoUpdate();
+      })
+      .catch((error) => console.error("[paseo-skills-manager] scheduling auto-update failed:", error));
   }
 
   scheduleAutoUpdate();
   const unsubscribeSettings = settings.subscribe(() => scheduleAutoUpdate());
 
   return () => {
+    disposed = true;
+    generation += 1;
     unsubscribeSettings();
     if (timer) clearInterval(timer);
   };

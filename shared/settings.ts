@@ -1,16 +1,28 @@
 import { z } from "zod";
 import { defineSettings } from "@getpaseo/plugin";
 
+export const DEFAULT_SETTINGS = {
+  autoUpdate: { enabled: false, intervalMinutes: 1440, notify: true },
+  globalTargets: [".agents/skills", ".claude/skills", ".codex/skills"],
+  projectTargets: [".agents/skills", ".claude/skills"],
+};
+
+const autoUpdateSchema = z.object({
+  enabled: z.boolean().default(DEFAULT_SETTINGS.autoUpdate.enabled),
+  intervalMinutes: z.number().int().min(5).max(10080).default(DEFAULT_SETTINGS.autoUpdate.intervalMinutes),
+  notify: z.boolean().default(DEFAULT_SETTINGS.autoUpdate.notify),
+});
+
+/**
+ * Every field carries a default so an empty or partially written settings
+ * document still validates; a fresh daemon has no stored values at all.
+ */
 export const skillsSettingsSchema = z.object({
-  autoUpdate: z.object({
-    enabled: z.boolean(),
-    intervalMinutes: z.number().int().min(5).max(10080),
-    notify: z.boolean(),
-  }),
+  autoUpdate: autoUpdateSchema.default(DEFAULT_SETTINGS.autoUpdate),
   /** Skills directories relative to the home directory (or absolute). */
-  globalTargets: z.array(z.string()).min(1),
+  globalTargets: z.array(z.string()).min(1).default(DEFAULT_SETTINGS.globalTargets),
   /** Skills directories relative to each project root (or absolute). */
-  projectTargets: z.array(z.string()).min(1),
+  projectTargets: z.array(z.string()).min(1).default(DEFAULT_SETTINGS.projectTargets),
 });
 
 export type SkillsSettings = z.infer<typeof skillsSettingsSchema>;
@@ -21,9 +33,3 @@ export const skillsSettingsDefinition = defineSettings({
   version: 1,
   schema: skillsSettingsSchema,
 });
-
-export const DEFAULT_SETTINGS: SkillsSettings = {
-  autoUpdate: { enabled: false, intervalMinutes: 1440, notify: true },
-  globalTargets: [".agents/skills", ".claude/skills", ".codex/skills"],
-  projectTargets: [".agents/skills", ".claude/skills"],
-};

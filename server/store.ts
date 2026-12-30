@@ -416,14 +416,28 @@ export class SkillsStore {
     const skillDir = await this.realSkillTarget(record);
     const apply = async (linkPath: string, owner: string | null, kind: SkillLink["kind"], manifest: boolean) => {
       const resolved = path.resolve(linkPath);
-      if (manifest) {
-        // A manifest location may have vanished (deleted worktree or project);
-        // never recreate its directory tree.
-        const parentLive = await fs.stat(path.dirname(resolved)).then(() => true).catch(() => false);
-        if (!parentLive) {
+      const parentDir = path.dirname(resolved);
+      const parentLive = await fs.stat(parentDir).then(() => true).catch(() => false);
+      if (!parentLive) {
+        if (manifest) {
+          // A replayed manifest link (adopted worktree, renamed folder) whose
+          // parent is gone is never recreated by mkdir -p.
           warnings.push(`Skipped ${resolved}: the location no longer exists`);
           return;
         }
+        // A standard location under a live project (or a global dir) is
+        // created on demand; only a vanished project root itself is skipped.
+        if (owner !== null && !(await fs.stat(owner).then(() => true).catch(() => false))) {
+          warnings.push(`Skipped ${resolved}: the project no longer exists`);
+          return;
+        }
+        await fs.mkdir(parentDir, { recursive: true });
+      }
+      // Avoid a duplicate beside a renamed adopted folder: when the manifest
+      // already owns a differently named link in this directory, only that one
+      // is (re)created here.
+      if (!manifest && (record.links ?? []).some((link) => path.resolve(link.path) !== resolved && path.dirname(path.resolve(link.path)) === path.dirname(resolved))) {
+        return;
       }
       const { warning, created } = await this.linkSkill(resolved, skillDir);
       if (warning) {
@@ -457,7 +471,7 @@ export class SkillsStore {
     if (record.scope.kind === "global") {
       for (const dir of this.globalDirs()) await apply(path.join(dir, record.name), null, "global", false);
       for (const link of record.links ?? []) {
-        if (link.kind !== "global") await apply(link.path, link.projectRoot, link.kind, true);
+        await apply(link.path, link.projectRoot, link.kind, true);
       }
     } else {
       for (const root of record.scope.projectRoots) {
@@ -626,19 +640,13 @@ export class SkillsStore {
       try {
       if (input.source.kind === "git" && advancedRepo) {
         // Every registered skill of this clone must survive the fetch (B5);
-        // all remaining checks run under clone-restore protection. The record
-        // being replaced is excluded: the add may be repairing a skill whose
-        // subpath moved within the repository.
+        // all remaining checks run under clone-restore protection. The new
+        // skill's name is resolved first so the replaced record can be
+        // excluded from the sibling check (an add may repair a skill whose
+        // subpath moved within the repository).
         const repoDir = advancedRepo.repoDir;
         const skillDir = path.join(repoDir, input.source.subpath ?? "");
         assertWithin(repoDir, skillDir);
-        const missing = await this.firstBrokenCloneSkill(
-          { version: 1, skills: registry.skills.filter((entry) => !(input.overwrite && entry.name === name)) },
-          repoDir,
-        );
-        if (missing !== null) {
-          throw new Error(`"${missing}" is gone from the upstream of this repository`);
-        }
         if (!(await hasSkillMd(skillDir))) {
           throw new Error(
             `No SKILL.md found at ${input.source.subpath ? `"${input.source.subpath}" in the clone` : "the repository root"} on ref ${input.source.ref ?? "HEAD"}`,
@@ -647,6 +655,17 @@ export class SkillsStore {
         const meta = await readSkillMeta(skillDir).catch(() => null);
         const gitName = meta?.name ?? path.basename(skillDir);
         if (!isSafeSkillName(gitName)) throw new Error(`Unsafe skill name in SKILL.md: ${JSON.stringify(gitName)}`);
+        const conflict = registry.skills.find((entry) => entry.name === gitName);
+        if (conflict !== undefined && !input.overwrite) {
+          throw new Error(`A managed skill named "${gitName}" already exists`);
+        }
+        const missing = await this.firstBrokenCloneSkill(
+          { version: 1, skills: registry.skills.filter((entry) => !(conflict !== undefined && input.overwrite && entry.name === gitName)) },
+          repoDir,
+        );
+        if (missing !== null) {
+          throw new Error(`"${missing}" is gone from the upstream of this repository`);
+        }
         if (BUNDLED_NAMES.has(gitName)) throw new Error(`"${gitName}" is reserved for Paseo's own bundled skills`);
         name = gitName;
       }
@@ -1048,15 +1067,22 @@ export class SkillsStore {
             };
           } else {
             warnings.push(...(await this.unlinkRecordTxn(record, { kind: "projects", projectRoots: [input.projectRoot] }, txn)));
+            const extras = (record.links ?? []).filter((link) => link.kind === "extra");
+            if (extras.length > 0) {
+              warnings.push(`Extra location(s) untouched: ${extras.map((link) => link.path).join(", ")}`);
+            }
           }
         } else if (input.projectRoot && input.enabled && record.scope.kind === "global") {
           // Enabling a globally-scoped skill for one project converts it to
           // project scope; global visibility cannot be overridden per project.
           warnings.push(...(await this.unlinkRecordTxn(record, { kind: "all", projectRoots: await this.knownProjectRoots(next) }, txn)));
           record.scope = { kind: "projects", projectRoots: [input.projectRoot] };
-          // The manifest's global and extra links are dropped: the skill is
-          // now visible only in the chosen project.
-          record.links = (record.links ?? []).filter((link) => link.kind === "project");
+          // The manifest's global, extra and other-project links are dropped:
+          // the skill is now visible only in the chosen project.
+          const chosenRoot = input.projectRoot;
+          record.links = (record.links ?? []).filter(
+            (link) => link.kind === "project" && link.projectRoot !== null && path.resolve(link.projectRoot) === path.resolve(chosenRoot),
+          );
           warnings.push(...(await this.linkRecordTxn(record, txn, [input.projectRoot])));
           warnings.push(`"${record.name}" switched from global to per-project scope`);
         } else if (!input.enabled) {
@@ -1293,12 +1319,19 @@ export class SkillsStore {
       try {
         await fs.rm(dir, { recursive: true, force: true });
       } catch (rmError) {
-        // The copy is complete; put the original back and fail cleanly
-        // instead of leaving it half deleted (round-5 blocker 4).
-        await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-        await fs.rename(backup, dir).catch(() => undefined);
+        // The copy is complete. The delete failed partway, so the original on
+        // this device is damaged: restore it by COPYING from the backup (a
+        // rename crosses the same device boundary that just failed), and only
+        // remove the backup after the copy fully succeeded. If even that
+        // fails, keep the backup and say where it is (round-6 blocker).
+        const restored = await copyDirTolerant(backup, dir).then(
+          () => true,
+          () => false,
+        );
+        if (restored) await fs.rm(backup, { recursive: true, force: true }).catch(() => undefined);
         throw new Error(
-          `Could not move ${dir} into the backup: ${rmError instanceof Error ? rmError.message : String(rmError)}; the original was restored`,
+          `Could not move ${dir} into the backup: ${rmError instanceof Error ? rmError.message : String(rmError)}.` +
+            (restored ? " The original was restored from the backup copy." : ` RESTORE FAILED: the only complete copy is ${backup}`),
         );
       }
     }
@@ -1503,6 +1536,25 @@ async function copyDir(from: string, to: string): Promise<void> {
     else if (entry.isSymbolicLink()) {
       const target = await fs.readlink(src);
       await fs.symlink(target, dst).catch(() => undefined);
+    } else await fs.copyFile(src, dst);
+  }
+}
+
+/**
+ * Full-fidelity copy that tolerates existing destinations (a partly deleted
+ * original is repopulated). Errors propagate.
+ */
+async function copyDirTolerant(from: string, to: string): Promise<void> {
+  await fs.mkdir(to, { recursive: true });
+  for (const entry of await fs.readdir(from, { withFileTypes: true })) {
+    const src = path.join(from, entry.name);
+    const dst = path.join(to, entry.name);
+    const existing = await fs.lstat(dst).catch(() => null);
+    if (existing?.isSymbolicLink()) await fs.unlink(dst).catch(() => undefined);
+    if (entry.isDirectory()) await copyDirTolerant(src, dst);
+    else if (entry.isSymbolicLink()) {
+      const target = await fs.readlink(src);
+      await fs.symlink(target, dst);
     } else await fs.copyFile(src, dst);
   }
 }

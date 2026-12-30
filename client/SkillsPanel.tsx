@@ -16,19 +16,27 @@ import {
 
 type PanelProps = PluginWorkspacePanelProps;
 
-function Badge({ label, color, theme }: { label: string; color: string; theme: PanelProps["theme"] }) {
+type BadgeTone = "neutral" | "accent" | "warning";
+
+function Badge({ label, tone = "neutral", theme }: { label: string; tone?: BadgeTone; theme: PanelProps["theme"] }) {
+  const { colors } = theme;
+  // accentForeground is only readable on accent; every other badge sits on a surface.
+  const textColor = {
+    neutral: colors.foreground,
+    accent: colors.accentForeground,
+    warning: colors.statusWarning,
+  }[tone];
   return (
     <View
       style={{
         paddingHorizontal: 6,
         paddingVertical: 1,
         borderRadius: 4,
-        backgroundColor: color,
-        opacity: 0.85,
+        backgroundColor: tone === "accent" ? colors.accent : colors.surface2,
         marginRight: 4,
       }}
     >
-      <Text style={{ color: theme.colors.accentForeground, fontSize: theme.fontSize?.sm ?? 11 }}>{label}</Text>
+      <Text style={{ color: textColor, fontSize: theme.fontSize?.sm ?? 11 }}>{label}</Text>
     </View>
   );
 }
@@ -123,16 +131,16 @@ function SkillRow({
           {entry.name}
         </Text>
         <View style={{ flexDirection: "row", marginLeft: 8, alignItems: "center" }}>
-          {entry.bundled ? <Badge label="bundled" color={theme.colors.surface2 ?? theme.colors.surface1} theme={theme} /> : null}
+          {entry.bundled ? <Badge label="bundled" theme={theme} /> : null}
           {entry.managed ? (
-            <Badge label="managed" color={theme.colors.accent ?? theme.colors.foreground} theme={theme} />
+            <Badge label="managed" tone="accent" theme={theme} />
           ) : (
-            <Badge label="external" color={theme.colors.surface2 ?? theme.colors.surface1} theme={theme} />
+            <Badge label="external" theme={theme} />
           )}
-          {globalLocation ? <Badge label="global" color={theme.colors.foreground} theme={theme} /> : null}
-          {projectLocation ? <Badge label="project" color={theme.colors.foreground} theme={theme} /> : null}
-          {entry.managed && !visibleInCurrent ? <Badge label="disabled" color={theme.colors.surface2 ?? theme.colors.surface1} theme={theme} /> : null}
-          {entry.updateState === "available" ? <Badge label="update available" color={theme.colors.statusWarning} theme={theme} /> : null}
+          {globalLocation ? <Badge label="global" theme={theme} /> : null}
+          {projectLocation ? <Badge label="project" theme={theme} /> : null}
+          {entry.managed && !visibleInCurrent ? <Badge label="disabled" theme={theme} /> : null}
+          {entry.updateState === "available" ? <Badge label="update available" tone="warning" theme={theme} /> : null}
         </View>
       </View>
       {entry.description ? (

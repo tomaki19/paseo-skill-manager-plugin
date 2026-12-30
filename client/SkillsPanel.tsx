@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import {
   skillAddRpc,
+  skillAdoptRpc,
   skillRemoveRpc,
   skillsListRpc,
   skillSetEnabledRpc,
@@ -378,6 +379,7 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
 
   const listSkills = useRpc(skillsListRpc);
   const addSkill = useRpc(skillAddRpc);
+  const adoptSkill = useRpc(skillAdoptRpc);
   const removeSkill = useRpc(skillRemoveRpc);
   const setEnabled = useRpc(skillSetEnabledRpc);
   const updateSkills = useRpc(skillUpdateRpc);
@@ -425,7 +427,10 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
 
   const toggleMutation = useMutation({
     mutationFn: setEnabled,
-    onSuccess: () => void invalidate(),
+    onSuccess: (result) => {
+      if (result.warnings.length > 0) toast.show(result.warnings.join("; "));
+      void invalidate();
+    },
     onError: (error: Error) => toast.error(error.message),
   });
 
@@ -441,8 +446,25 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
     onError: (error: Error) => toast.error(error.message),
   });
 
+  const adoptMutation = useMutation({
+    mutationFn: adoptSkill,
+    onSuccess: (result) => {
+      toast.show(
+        result.warnings.length > 0
+          ? `Adopted ${result.name}: ${result.warnings.join("; ")}`
+          : `Adopted ${result.name}`,
+      );
+      void invalidate();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
   const busy =
-    addMutation.isPending || removeMutation.isPending || toggleMutation.isPending || updateMutation.isPending;
+    addMutation.isPending ||
+    adoptMutation.isPending ||
+    removeMutation.isPending ||
+    toggleMutation.isPending ||
+    updateMutation.isPending;
 
   const currentRoot = query.data?.currentProjectRoot ?? null;
 
@@ -468,18 +490,7 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
   };
 
   const onAdopt = (entry: SkillEntry) => {
-    const projectRoots = [
-      ...new Set(
-        entry.locations
-          .filter((location) => location.kind === "project" && location.projectRoot)
-          .map((location) => location.projectRoot as string),
-      ),
-    ];
-    const scope =
-      entry.locations.some((location) => location.kind === "global") || projectRoots.length === 0
-        ? { kind: "global" as const }
-        : { kind: "projects" as const, projectRoots };
-    addMutation.mutate({ source: { kind: "local", path: entry.path }, scope, overwrite: true });
+    adoptMutation.mutate({ name: entry.name, path: entry.path });
   };
 
   return (
@@ -592,8 +603,8 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
           }}
         >
           <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            A managed skill with that name already exists. Replace it? Its current install locations are re-linked to
-            the new content.
+            A managed skill with that name already exists. Replace it? Project install locations are merged so the
+            skill stays visible where it is today.
           </Text>
           <View style={{ flexDirection: "row" }}>
             <Btn
@@ -628,7 +639,9 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
             numberOfLines={2}
             style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 11, marginTop: 2 }}
           >
-            {confirmRemove.managed ? confirmRemove.path : `Deletes ${confirmRemove.path} (a symlink only removes the link)`}
+            {confirmRemove.managed
+              ? confirmRemove.path
+              : `Deletes every copy of this skill: real folders are removed, symlinks are only unlinked. One copy is ${confirmRemove.path}.`}
           </Text>
           <View style={{ flexDirection: "row" }}>
             <Btn
@@ -639,7 +652,7 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
               onPress={() =>
                 removeMutation.mutate({
                   name: confirmRemove.name,
-                  path: confirmRemove.path,
+                  path: confirmRemove.managed ? confirmRemove.path : undefined,
                   confirmExternal: !confirmRemove.managed,
                 })
               }

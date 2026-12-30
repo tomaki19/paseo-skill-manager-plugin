@@ -1,9 +1,11 @@
+import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import crypto from "node:crypto";
 import { SkillsStore } from "./server/store";
 import { DEFAULT_SETTINGS, skillsSettingsDefinition, type SkillsSettings } from "./shared/settings";
 import {
   skillAddRpc,
+  skillAdoptRpc,
   skillRemoveRpc,
   skillsListRpc,
   skillSetEnabledRpc,
@@ -57,6 +59,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(skillsListRpc, async (input, context) => {
     await refreshTargets();
+    const warnings: string[] = [];
     const { projects, error } = await listProjectRoots(context.paseo);
     let currentProjectRoot: string | null = null;
     let workspaceDirectory: string | null = null;
@@ -69,26 +72,31 @@ export default function contribute(server: PluginServerContext) {
           }).entries ?? [];
         const match = entries.find((workspace) => workspace.id === input.workspaceId) ?? null;
         if (match) {
-          // Toggles and scoping always use the project root; a worktree
-          // directory is scanned additionally so its own skills appear.
+          // Toggles and scoping always use the project root; the worktree's
+          // own skills directories are scanned additionally.
           currentProjectRoot = match.projectRootPath ?? null;
           workspaceDirectory = match.workspaceDirectory ?? null;
         }
-      } catch {
+      } catch (error) {
+        warnings.push(`Could not look up the workspace: ${error instanceof Error ? error.message : String(error)}`);
         workspaceDirectory = null;
       }
     }
+    // A worktree is scanned through the same relative skills directories as a
+    // project root, never as a bare directory.
     const additionalProjectDirs =
       workspaceDirectory && workspaceDirectory !== currentProjectRoot
-        ? [{ dir: workspaceDirectory, projectRoot: currentProjectRoot }]
+        ? currentTargets.projectTargets.map((rel) => ({
+            dir: rel.startsWith("/") ? rel : path.join(workspaceDirectory, rel),
+            projectRoot: currentProjectRoot,
+          }))
         : [];
+    if (error) warnings.push(error);
     const entries = await store.list({
       projectRoot: currentProjectRoot,
       allProjectRoots: projects.map((project) => project.rootPath),
       additionalProjectDirs,
     });
-    const warnings: string[] = [];
-    if (error) warnings.push(error);
     return {
       entries,
       projects,
@@ -104,15 +112,26 @@ export default function contribute(server: PluginServerContext) {
     return store.add({ source: input.source, scope: input.scope, overwrite: input.overwrite });
   });
 
-  server.handle(skillRemoveRpc, async (input) => {
+  server.handle(skillAdoptRpc, async (input) => {
     await refreshTargets();
     const { projects } = await listProjectRoots(server.paseo);
-    return store.remove({
+    return store.adopt({
+      name: input.name,
+      path: input.path,
+      allProjectRoots: projects.map((project) => project.rootPath),
+    });
+  });
+
+  server.handle(skillRemoveRpc, async (input) => {
+    await refreshTargets();
+    const { projects, error } = await listProjectRoots(server.paseo);
+    const result = await store.remove({
       name: input.name,
       path: input.path,
       confirmExternal: input.confirmExternal,
       allProjectRoots: projects.map((project) => project.rootPath),
     });
+    return { ...result, warnings: error ? [error, ...result.warnings] : result.warnings };
   });
 
   server.handle(skillSetEnabledRpc, async (input) => {

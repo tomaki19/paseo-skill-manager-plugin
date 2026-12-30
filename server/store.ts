@@ -79,6 +79,7 @@ export function isSafeSubpath(subpath: string): boolean {
   );
 }
 
+/** Target must be strictly inside parent (used before rm/rename). */
 function assertInside(parent: string, target: string): void {
   const rel = path.relative(parent, target);
   if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
@@ -86,15 +87,25 @@ function assertInside(parent: string, target: string): void {
   }
 }
 
+/** Target must be inside parent or equal to it (used for read-only paths, e.g. a repo-root skill). */
+function assertWithin(parent: string, target: string): void {
+  const rel = path.relative(parent, target);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Refusing to operate outside ${parent}: ${target}`);
+  }
+}
+
 export class SkillsStore {
+  /** Writable plugin data directory; re-resolved through realpath on first use. */
+  dataDir: string;
+  private resolveTargets: () => SkillsTargets;
   private queue: Promise<unknown> = Promise.resolve();
   private registry: Registry | null = null;
-  private realDataDir: string | null = null;
 
-  constructor(
-    readonly dataDir: string,
-    private resolveTargets: () => SkillsTargets,
-  ) {}
+  constructor(dataDir: string, resolveTargets: () => SkillsTargets) {
+    this.dataDir = path.resolve(dataDir);
+    this.resolveTargets = resolveTargets;
+  }
 
   private get registryPath() {
     return path.join(this.dataDir, "registry.json");
@@ -108,12 +119,15 @@ export class SkillsStore {
     return path.join(this.dataDir, "skills");
   }
 
-  /** The store root with symlinks resolved, so path comparisons are exact. */
+  /**
+   * The store root with symlinks resolved. Every store path is derived from
+   * `this.dataDir`, which is re-pointed here once, so a symlinked Paseo home
+   * does not break containment checks or link ownership comparisons.
+   */
   private async root(): Promise<string> {
-    if (this.realDataDir === null) {
-      this.realDataDir = await fs.realpath(this.dataDir).catch(() => path.resolve(this.dataDir));
-    }
-    return this.realDataDir;
+    const real = await fs.realpath(this.dataDir).catch(() => this.dataDir);
+    if (real !== this.dataDir) this.dataDir = real;
+    return real;
   }
 
   /** Serializes every mutation so concurrent RPCs cannot interleave link changes. */
@@ -129,7 +143,8 @@ export class SkillsStore {
   /**
    * Returns a private deep copy of the registry. Mutations work on the copy and
    * publish it with `writeRegistry`, so a failed change never desynchronizes the
-   * cached registry from disk.
+   * cached registry from disk. Only a missing file is treated as empty; anything
+   * else (truncation, EACCES) surfaces so it cannot silently lose skills.
    */
   private async readRegistry(): Promise<Registry> {
     if (this.registry) return structuredClone(this.registry);
@@ -205,6 +220,19 @@ export class SkillsStore {
   }
 
   /**
+   * True when the symlink at `linkPath` belongs to this plugin: either it
+   * resolves to the owned target, or (dangling link) its stored target equals
+   * the owned target.
+   */
+  private async linkIsOwned(linkPath: string, ownedTarget: string): Promise<boolean> {
+    const real = await fs.realpath(linkPath).catch(() => null);
+    if (real !== null) return real === ownedTarget;
+    const stored = await fs.readlink(linkPath).catch(() => null);
+    if (stored === null) return false;
+    return path.resolve(path.dirname(linkPath), stored) === ownedTarget;
+  }
+
+  /**
    * Links (or relinks) `<dir>/<name>` to `skillDir`. Only a symlink that
    * already points at `skillDir` is replaced; anything else is reported as a
    * warning and left alone, so links the plugin did not create survive.
@@ -214,10 +242,10 @@ export class SkillsStore {
     await fs.mkdir(dir, { recursive: true });
     const existing = await fs.lstat(linkPath).catch(() => null);
     if (existing?.isSymbolicLink()) {
+      if (await this.linkIsOwned(linkPath, skillDir)) return { warning: null, created: false };
       const currentReal = await fs.realpath(linkPath).catch(() => null);
-      if (currentReal === skillDir) return { warning: null, created: false };
       return {
-        warning: `${linkPath} already links to ${currentReal ?? "an unknown target"}; not touched`,
+        warning: `${linkPath} already links to ${currentReal ?? "a missing target"}; not touched`,
         created: false,
       };
     }
@@ -229,36 +257,37 @@ export class SkillsStore {
   }
 
   /**
-   * Unlinks `<dir>/<name>` only when it is a symlink pointing at
-   * `ownedTarget` (or, with `ownedTarget === null`, when removing an unmanaged
-   * skill was explicitly confirmed). Real directories are never touched here.
+   * Unlinks `<dir>/<name>` only when it is a symlink owned by the plugin
+   * (pointing at `ownedTarget`, dangling links included). Real directories are
+   * never touched here.
    */
-  private async unlinkSkill(name: string, dir: string, ownedTarget: string | null): Promise<boolean> {
+  private async unlinkSkill(name: string, dir: string, ownedTarget: string): Promise<{ removed: boolean; skipped: string | null }> {
     const linkPath = path.join(dir, name);
     const existing = await fs.lstat(linkPath).catch(() => null);
-    if (!existing?.isSymbolicLink()) return false;
-    if (ownedTarget !== null) {
-      const real = await fs.realpath(linkPath).catch(() => null);
-      if (real !== ownedTarget) return false;
+    if (!existing?.isSymbolicLink()) return { removed: false, skipped: null };
+    if (!(await this.linkIsOwned(linkPath, ownedTarget))) {
+      return { removed: false, skipped: `${linkPath} links to another target; left in place` };
     }
     await fs.unlink(linkPath);
-    return true;
+    return { removed: true, skipped: null };
   }
 
   /**
-   * Removes every link for a managed record. Returns a rollback that restores
-   * links this call removed, used when a later step fails.
+   * Removes every owned link for a managed record. Returns a rollback that
+   * restores the links this call removed.
    */
   private async unlinkRecord(record: ManagedSkillRecord, projectRoots: string[]): Promise<() => Promise<void>> {
     const ownedTarget = path.resolve(this.skillDirFor(record));
     const removed: Array<{ name: string; dir: string; target: string }> = [];
-    for (const dir of this.globalDirs()) {
-      if (await this.unlinkSkill(record.name, dir, ownedTarget)) removed.push({ name: record.name, dir, target: ownedTarget });
-    }
+    const skipped: string[] = [];
+    const run = async (dir: string) => {
+      const result = await this.unlinkSkill(record.name, dir, ownedTarget);
+      if (result.removed) removed.push({ name: record.name, dir, target: ownedTarget });
+      if (result.skipped) skipped.push(result.skipped);
+    };
+    for (const dir of this.globalDirs()) await run(dir);
     for (const root of projectRoots) {
-      for (const dir of this.projectDirs(root)) {
-        if (await this.unlinkSkill(record.name, dir, ownedTarget)) removed.push({ name: record.name, dir, target: ownedTarget });
-      }
+      for (const dir of this.projectDirs(root)) await run(dir);
     }
     return async () => {
       for (const link of removed) await fs.symlink(link.target, path.join(link.dir, link.name), "dir").catch(() => undefined);
@@ -266,8 +295,10 @@ export class SkillsStore {
   }
 
   /**
-   * Links a record according to its scope. Returns warnings plus a rollback
-   * that removes the links this call created, used when a later step fails.
+   * Links a record according to its scope. Atomic: when any link creation
+   * throws, the links already created are removed again before rethrowing.
+   * Returns warnings plus a rollback that removes the created links, used when
+   * a later step (e.g. the registry write) fails.
    */
   private async linkRecord(record: ManagedSkillRecord): Promise<{ warnings: string[]; rollback: () => Promise<void> }> {
     const warnings: string[] = [];
@@ -278,12 +309,17 @@ export class SkillsStore {
       if (result.warning) warnings.push(result.warning);
       if (result.created) created.push(path.join(dir, record.name));
     };
-    if (record.scope.kind === "global") {
-      for (const dir of this.globalDirs()) await apply(dir);
-    } else {
-      for (const root of record.scope.projectRoots) {
-        for (const dir of this.projectDirs(root)) await apply(dir);
+    try {
+      if (record.scope.kind === "global") {
+        for (const dir of this.globalDirs()) await apply(dir);
+      } else {
+        for (const root of record.scope.projectRoots) {
+          for (const dir of this.projectDirs(root)) await apply(dir);
+        }
       }
+    } catch (error) {
+      for (const link of created) await fs.unlink(link).catch(() => undefined);
+      throw error;
     }
     return {
       warnings,
@@ -306,12 +342,13 @@ export class SkillsStore {
   async list(options: {
     projectRoot?: string | null;
     allProjectRoots: string[];
-    /** Extra directories to scan as project scope, e.g. a worktree directory. */
+    /** Extra skills directories to scan as project scope, e.g. inside a worktree. */
     additionalProjectDirs?: Array<{ dir: string; projectRoot: string | null }>;
   }): Promise<SkillEntry[]> {
+    await this.root();
     const registry = await this.readRegistry();
     const byManagedName = new Map(registry.skills.map((record) => [record.name, record]));
-    const storeRoot = await this.root();
+    const byManagedPath = new Map(registry.skills.map((record) => [path.resolve(this.skillDirFor(record)), record]));
 
     const scanRoots = this.scanDirs(
       options.projectRoot
@@ -327,16 +364,16 @@ export class SkillsStore {
       for (const found of await listSkillDirs(scan.dir)) {
         const skill = await identifySkill(found);
         if (!skill) continue;
-        const managedRecord = byManagedName.get(skill.name) ?? null;
+        // Match the managed record by its resolved store path first, so an
+        // upstream rename (frontmatter name changed) still maps to the record.
+        const managedRecord = byManagedPath.get(skill.real) ?? byManagedName.get(skill.name) ?? null;
         const location = { kind: scan.kind, dir: scan.dir, projectRoot: scan.projectRoot };
-        const existing = entries.get(skill.name);
+        const entryName = managedRecord ? managedRecord.name : skill.name;
+        const existing = entries.get(entryName);
         if (existing) {
           if (!existing.locations.some((l) => l.dir === scan.dir)) existing.locations.push(location);
           continue;
         }
-        // A managed record's own directory wins over whatever copy was scanned,
-        // and the resolved store path makes the comparison symlink-proof.
-        const entryPath = managedRecord ? path.resolve(await this.root(), path.relative(storeRoot, this.skillDirFor(managedRecord))) : skill.real;
         const source: SkillSource = managedRecord
           ? managedRecord.source.kind === "git"
             ? { kind: "git", url: managedRecord.source.url, ref: managedRecord.source.ref, subpath: managedRecord.source.subpath }
@@ -344,10 +381,10 @@ export class SkillsStore {
           : skill.bundled
             ? { kind: "bundled" }
             : { kind: "external" };
-        entries.set(skill.name, {
-          name: skill.name,
-          description: (await readSkillMeta(skill.real).catch(() => null))?.description ?? null,
-          path: entryPath,
+        entries.set(entryName, {
+          name: entryName,
+          description: skill.description,
+          path: managedRecord ? path.resolve(this.skillDirFor(managedRecord)) : skill.real,
           locations: [location],
           managed: managedRecord !== null,
           bundled: skill.bundled && managedRecord === null,
@@ -364,7 +401,7 @@ export class SkillsStore {
     for (const record of registry.skills) {
       if (entries.has(record.name)) continue;
       const real = path.resolve(this.skillDirFor(record));
-      assertInside(storeRoot, real);
+      assertWithin(await this.root(), real);
       const meta = await readSkillMeta(real).catch(() => null);
       entries.set(record.name, {
         name: record.name,
@@ -383,7 +420,7 @@ export class SkillsStore {
   }
 
   // ---------------------------------------------------------------------------
-  // Add / remove / toggle
+  // Add / adopt / remove / toggle
   // ---------------------------------------------------------------------------
 
   async add(input: {
@@ -391,12 +428,11 @@ export class SkillsStore {
     scope: SkillScope;
     overwrite?: boolean;
   }): Promise<{ name: string; warnings: string[] }> {
+    await this.root();
     return this.serialize(async () => {
       const registry = await this.readRegistry();
-      const storeRoot = await this.root();
       const warnings: string[] = [];
       let name: string;
-      let finalDir: string | null = null;
       let stagedDir: string | null = null;
 
       if (input.source.kind === "git") {
@@ -406,17 +442,28 @@ export class SkillsStore {
           throw new Error(`Invalid subpath: ${input.source.subpath}`);
         }
         const repoDir = this.repoDirFor(input.source.url, ref);
-        await this.cloneOrUpdateRepo(repoDir, input.source.url, ref);
+        const previousHead = await gitExec(["rev-parse", "HEAD"], repoDir).catch(() => null);
+        const head = await this.cloneOrUpdateRepo(repoDir, input.source.url, ref);
+        // A repo-root skill equals the clone; a subpath must stay inside it.
         const skillDir = path.join(repoDir, input.source.subpath ?? "");
-        assertInside(repoDir, skillDir);
-        const meta = await readSkillMeta(skillDir).catch(() => null);
-        if (!meta) {
+        assertWithin(repoDir, skillDir);
+        if (!(await fs.access(path.join(skillDir, "SKILL.md")).then(() => true).catch(() => false))) {
+          // Roll the shared clone back so sibling skills on other refs keep working.
+          const sourceUrl = input.source.url;
+          const existingRecord = registry.skills.find(
+            (entry): entry is ManagedSkillRecord & { source: Extract<ManagedSkillRecord["source"], { kind: "git" }> } =>
+              entry.source.kind === "git" && entry.source.url === sourceUrl,
+          );
+          const restoreHead = existingRecord?.head ?? previousHead;
+          if (restoreHead) await gitExec(["checkout", "--force", restoreHead], repoDir).catch(() => undefined);
           throw new Error(
-            `No SKILL.md found at ${input.source.subpath ? `"${input.source.subpath}" in the clone` : "the repository root"}. Pass a subpath if the skill lives in a subdirectory.`,
+            `No SKILL.md found at ${input.source.subpath ? `"${input.source.subpath}" in the clone` : "the repository root"} on ref ${ref ?? "HEAD"}`,
           );
         }
-        name = meta.name;
+        const meta = await readSkillMeta(skillDir).catch(() => null);
+        name = meta?.name ?? path.basename(skillDir);
         if (!isSafeSkillName(name)) throw new Error(`Unsafe skill name in SKILL.md: ${JSON.stringify(name)}`);
+        if (BUNDLED_NAMES.has(name)) throw new Error(`"${name}" is reserved for Paseo's own bundled skills`);
       } else {
         const srcPath = input.source.path;
         const stat = await fs.stat(srcPath).catch(() => null);
@@ -429,6 +476,7 @@ export class SkillsStore {
         const meta = await readSkillMeta(srcPath).catch(() => null);
         name = meta?.name ?? path.basename(srcPath);
         if (!isSafeSkillName(name)) throw new Error(`Unsafe skill name: ${JSON.stringify(name)}`);
+        if (BUNDLED_NAMES.has(name)) throw new Error(`"${name}" is reserved for Paseo's own bundled skills`);
         // Never adopt a path that is already the managed copy of the same skill:
         // staging would copy it, then the swap would delete the source.
         const existingRecord = registry.skills.find((record) => record.name === name);
@@ -440,7 +488,15 @@ export class SkillsStore {
         }
         // Stage first: only after staging succeeds does anything destructive run.
         stagedDir = path.join(this.dataDir, `.staging-${crypto.randomBytes(6).toString("hex")}`);
-        await copyDir(srcPath, stagedDir);
+        try {
+          await copyDir(srcPath, stagedDir);
+          if (!(await fs.access(path.join(stagedDir, "SKILL.md")).then(() => true).catch(() => false))) {
+            throw new Error(`Staged copy has no SKILL.md; source changed while adding`);
+          }
+        } catch (error) {
+          await fs.rm(stagedDir, { recursive: true, force: true }).catch(() => undefined);
+          throw error;
+        }
       }
 
       const existing = registry.skills.find((record) => record.name === name);
@@ -449,13 +505,27 @@ export class SkillsStore {
         throw new Error(`A managed skill named "${name}" already exists`);
       }
 
+      // When replacing, merge the scopes: a skill installed in project A must
+      // not disappear because it was re-added from project B.
+      let scope = input.scope;
+      if (existing) {
+        if (scope.kind === "projects" && existing.scope.kind === "projects") {
+          scope = { kind: "projects", projectRoots: [...new Set([...existing.scope.projectRoots, ...scope.projectRoots])].sort() };
+          warnings.push(`Merged install locations: ${scope.projectRoots.join(", ")}`);
+        } else if (scope.kind === "projects" && existing.scope.kind === "global") {
+          scope = existing.scope;
+          warnings.push(`Kept global scope of the existing "${name}" install`);
+        }
+      }
+
+      // Swap staged content into the store; the backup lives until the registry
+      // commit succeeds so a failed commit can restore the old content.
+      let backup: string | null = null;
       if (stagedDir) {
-        // Swap the staged copy into the store. The destination lives inside the
-        // store; the source stays untouched.
-        finalDir = path.join(this.skillsDir, name);
+        const storeRoot = await this.root();
+        const finalDir = path.join(this.skillsDir, name);
         assertInside(storeRoot, finalDir);
         await fs.mkdir(this.skillsDir, { recursive: true });
-        let backup: string | null = null;
         if (await fs.stat(finalDir).then(() => true).catch(() => false)) {
           backup = `${finalDir}.backup-${crypto.randomBytes(4).toString("hex")}`;
           await fs.rename(finalDir, backup);
@@ -466,44 +536,25 @@ export class SkillsStore {
           if (backup) await fs.rename(backup, finalDir).catch(() => undefined);
           throw error;
         }
-        if (backup) await fs.rm(backup, { recursive: true, force: true });
+        stagedDir = null;
       }
 
       const next: Registry = registry;
+      let restoreOld: (() => Promise<void>) | null = null;
       if (existing) {
-        const restoreOld = await this.unlinkRecord(existing, await this.knownProjectRoots(next));
+        restoreOld = await this.unlinkRecord(existing, await this.knownProjectRoots(next));
         next.skills = next.skills.filter((record) => record.name !== name);
-        const record: ManagedSkillRecord = {
-          name,
-          source: input.source,
-          scope: input.scope,
-          addedAt: new Date().toISOString(),
-          lastUpdatedAt: new Date().toISOString(),
-          head:
-            input.source.kind === "git"
-              ? await gitExec(["rev-parse", "HEAD"], this.repoDirFor(input.source.url, input.source.ref ?? null)).catch(() => null)
-              : null,
-        };
-        const { warnings: linkWarnings, rollback } = await this.linkRecord(record);
-        warnings.push(...linkWarnings);
-        next.skills.push(record);
-        try {
-          await this.writeRegistry(next);
-        } catch (error) {
-          await rollback();
-          await restoreOld();
-          throw error;
-        }
-        return { name, warnings };
       }
-
       const record: ManagedSkillRecord = {
         name,
         source: input.source,
-        scope: input.scope,
+        scope,
         addedAt: new Date().toISOString(),
         lastUpdatedAt: new Date().toISOString(),
-        head: input.source.kind === "git" ? await gitExec(["rev-parse", "HEAD"], this.repoDirFor(input.source.url, input.source.ref ?? null)).catch(() => null) : null,
+        head:
+          input.source.kind === "git"
+            ? await gitExec(["rev-parse", "HEAD"], this.repoDirFor(input.source.url, input.source.ref ?? null)).catch(() => null)
+            : null,
       };
       const { warnings: linkWarnings, rollback } = await this.linkRecord(record);
       warnings.push(...linkWarnings);
@@ -512,21 +563,132 @@ export class SkillsStore {
         await this.writeRegistry(next);
       } catch (error) {
         await rollback();
+        if (restoreOld) await restoreOld();
+        if (backup) {
+          // Put the old content back; the swap is undone.
+          const finalDir = this.skillDirFor(record);
+          await fs.rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
+          await fs.rename(backup, finalDir).catch(() => undefined);
+        }
         throw error;
       }
+      if (backup) await fs.rm(backup, { recursive: true, force: true }).catch(() => undefined);
       return { name, warnings };
     });
   }
 
-  /** Warnings from relinking after an overwrite (the first pass already ran). */
+  /**
+   * Adopts an external skill into the managed store: copies it in, then backs
+   * up and replaces every existing copy with owned links. Fully rolled back
+   * when the registry write fails.
+   */
+  async adopt(input: {
+    name: string;
+    /** The exact entry path from the listing; picks one copy as the source. */
+    path?: string;
+    allProjectRoots: string[];
+  }): Promise<{ name: string; warnings: string[] }> {
+    await this.root();
+    return this.serialize(async () => {
+      const registry = await this.readRegistry();
+      if (registry.skills.some((record) => record.name === input.name)) {
+        throw new Error(`"${input.name}" is already managed by this plugin`);
+      }
+      const candidates = await this.findExternalCopies(input.name, input.allProjectRoots);
+      if (candidates.length === 0) throw new Error(`No visible skill named "${input.name}" to adopt`);
+      const listedPath = input.path;
+      const source = listedPath
+        ? candidates.find((candidate) => candidate.real === path.resolve(listedPath) || candidate.linkPath === listedPath)
+        : candidates[0];
+      if (!source) throw new Error(`No visible copy of "${input.name}" at ${input.path ?? "(any location)"}`);
+      if (source.bundled) {
+        throw new Error(`"${input.name}" is a bundled Paseo skill; Paseo reinstalls it, so it cannot be adopted`);
+      }
+      const name = source.name;
+      if (!isSafeSkillName(name)) throw new Error(`Unsafe skill name: ${JSON.stringify(name)}`);
+
+      const warnings: string[] = [];
+      const storeRoot = await this.root();
+      let staged: string | null = path.join(this.dataDir, `.staging-${crypto.randomBytes(6).toString("hex")}`);
+      try {
+        await copyDir(source.real, staged);
+        if (!(await fs.access(path.join(staged, "SKILL.md")).then(() => true).catch(() => false))) {
+          throw new Error(`Staged copy has no SKILL.md; source changed while adopting`);
+        }
+        const finalDir = path.join(this.skillsDir, name);
+        assertInside(storeRoot, finalDir);
+        await fs.mkdir(this.skillsDir, { recursive: true });
+        if (await fs.stat(finalDir).then(() => true).catch(() => false)) {
+          throw new Error(`Store already contains "${name}"`);
+        }
+        await fs.rename(staged, finalDir);
+        staged = null;
+
+        // Back up and replace every copy with owned links. Each step records an
+        // undo; the registry is written last.
+        const undo: Array<() => Promise<void>> = [];
+        const projectRoots = new Set<string>();
+        let globalSeen = false;
+        for (const candidate of candidates) {
+          const owned = path.resolve(finalDir);
+          if (candidate.isSymlink) {
+            const previousTarget = await fs.readlink(candidate.linkPath);
+            const dir = path.dirname(candidate.linkPath);
+            await fs.unlink(candidate.linkPath);
+            await fs.symlink(owned, candidate.linkPath, "dir");
+            undo.push(async () => {
+              await fs.unlink(candidate.linkPath).catch(() => undefined);
+              await fs.symlink(path.resolve(dir, previousTarget), candidate.linkPath, "dir").catch(() => undefined);
+            });
+          } else {
+            const backup = `${candidate.linkPath}.adopted-${crypto.randomBytes(4).toString("hex")}`;
+            await fs.rename(candidate.linkPath, backup);
+            await fs.symlink(owned, candidate.linkPath, "dir");
+            undo.push(async () => {
+              await fs.unlink(candidate.linkPath).catch(() => undefined);
+              await fs.rename(backup, candidate.linkPath).catch(() => undefined);
+            });
+            warnings.push(`Original copy of "${name}" backed up at ${backup}`);
+          }
+          const scan = candidates.find((c) => c.linkPath === candidate.linkPath)!.scan;
+          if (scan.kind === "global") globalSeen = true;
+          else if (scan.projectRoot) projectRoots.add(scan.projectRoot);
+        }
+        const scope: SkillScope = globalSeen
+          ? { kind: "global" }
+          : { kind: "projects", projectRoots: [...projectRoots].sort() };
+        const record: ManagedSkillRecord = {
+          name,
+          source: { kind: "local", path: source.real },
+          scope,
+          addedAt: new Date().toISOString(),
+          lastUpdatedAt: new Date().toISOString(),
+          head: null,
+        };
+        try {
+          const next: Registry = registry;
+          next.skills.push(record);
+          await this.writeRegistry(next);
+        } catch (error) {
+          for (const step of undo.reverse()) await step().catch(() => undefined);
+          await fs.rm(path.join(this.skillsDir, name), { recursive: true, force: true }).catch(() => undefined);
+          throw error;
+        }
+        return { name, warnings };
+      } finally {
+        if (staged) await fs.rm(staged, { recursive: true, force: true }).catch(() => undefined);
+      }
+    });
+  }
 
   async remove(input: {
     name: string;
-    /** The exact entry path from the listing; required to disambiguate copies. */
+    /** The exact entry path from the listing; picks one copy instead of all. */
     path?: string;
     confirmExternal?: boolean;
     allProjectRoots?: string[];
   }): Promise<{ removed: boolean; warnings: string[] }> {
+    await this.root();
     return this.serialize(async () => {
       const warnings: string[] = [];
       const registry = await this.readRegistry();
@@ -535,8 +697,9 @@ export class SkillsStore {
       const targetsManagedCopy =
         record !== undefined && input.path !== undefined && path.resolve(input.path) === path.resolve(this.skillDirFor(record));
       if (!record || (input.path !== undefined && !targetsManagedCopy)) {
-        // External (unmanaged) skill, or one copy of a name that is also
-        // managed elsewhere. Delete exactly the listed copy.
+        // External (unmanaged) skill, or copies of a name that is also managed
+        // elsewhere. Without an explicit path every copy is removed: real
+        // directories are deleted, symlinks are only unlinked.
         const roots = this.scanDirs(input.allProjectRoots ?? []);
         const candidates: FoundSkill[] = [];
         for (const scan of roots) {
@@ -544,33 +707,31 @@ export class SkillsStore {
           if (found && (path.basename(found.linkPath) === input.name || found.name === input.name)) candidates.push(found);
         }
         const listedPath = input.path;
-        const match = listedPath
-          ? candidates.find((candidate) => candidate.real === path.resolve(listedPath) || candidate.linkPath === listedPath)
-          : candidates[0];
-        if (candidates.length > 1 && !input.path) {
-          throw new Error(
-            `"${input.name}" exists in multiple locations; remove a specific one. Found: ${candidates.map((candidate) => candidate.real).join(", ")}`,
-          );
+        const targets = listedPath
+          ? candidates.filter((candidate) => candidate.real === path.resolve(listedPath) || candidate.linkPath === listedPath)
+          : candidates;
+        if (targets.length === 0) throw new Error(`No visible skill named "${input.name}"${listedPath ? ` at ${listedPath}` : ""}`);
+        if (listedPath === undefined && candidates.length > 1) {
+          warnings.push(`Removing all ${targets.length} copies of "${input.name}"`);
         }
-        if (!match) throw new Error(`No visible skill named "${input.name}"${input.path ? ` at ${input.path}` : ""}`);
-        if (match.bundled) {
-          throw new Error(`"${input.name}" is a bundled Paseo skill; Paseo reinstalls it. Disable it via Paseo's own skills settings instead.`);
-        }
-        if (!input.confirmExternal) {
-          throw new Error(`"${input.name}" is not managed by this plugin. Confirm to delete ${match.isSymlink ? `the link ${match.linkPath}` : match.real}.`);
-        }
-        if (match.isSymlink) {
-          // Only the link goes; the real folder it points to survives.
-          await fs.unlink(match.linkPath);
-          warnings.push(`Removed link ${match.linkPath}; target ${match.real} was kept`);
-        } else {
-          // A real directory inside a skills dir we scanned; never a store path.
-          await fs.rm(match.linkPath, { recursive: true, force: true });
+        for (const match of targets) {
+          if (match.bundled) {
+            warnings.push(`Skipped ${match.linkPath}: bundled Paseo skills are managed by Paseo itself`);
+            continue;
+          }
+          if (!input.confirmExternal) {
+            throw new Error(
+              `"${input.name}" is not managed by this plugin. Confirm to delete ${match.isSymlink ? `the link ${match.linkPath}` : match.real}.`,
+            );
+          }
+          if (match.isSymlink) {
+            await fs.unlink(match.linkPath);
+            warnings.push(`Removed link ${match.linkPath}; target ${match.real} was kept`);
+          } else {
+            await fs.rm(match.linkPath, { recursive: true, force: true });
+          }
         }
         return { removed: true, warnings };
-      }
-      if (BUNDLED_NAMES.has(record.name)) {
-        throw new Error(`"${record.name}" collides with a bundled Paseo skill name; refusing to remove.`);
       }
       const rollbackLinks = await this.unlinkRecord(record, await this.knownProjectRoots(registry));
       const next: Registry = registry;
@@ -605,6 +766,7 @@ export class SkillsStore {
     projectRoot?: string;
     allProjectRoots?: string[];
   }): Promise<{ ok: boolean; warnings: string[] }> {
+    await this.root();
     return this.serialize(async () => {
       const warnings: string[] = [];
       const registry = await this.readRegistry();
@@ -659,6 +821,9 @@ export class SkillsStore {
         }
       } else if (!input.enabled) {
         const restore = await this.unlinkRecord(record, await this.knownProjectRoots(next));
+        if (warnings.length === 0 && (await this.countOwnedLinks(record, next)) === 0) {
+          warnings.push(`"${record.name}" is already disabled`);
+        }
         try {
           await this.writeRegistry(next);
         } catch (error) {
@@ -677,6 +842,22 @@ export class SkillsStore {
       }
       return { ok: true, warnings };
     });
+  }
+
+  /** Number of live owned links for a record, for no-op detection. */
+  private async countOwnedLinks(record: ManagedSkillRecord, registry: Registry): Promise<number> {
+    const ownedTarget = path.resolve(this.skillDirFor(record));
+    let count = 0;
+    const check = async (dir: string) => {
+      const linkPath = path.join(dir, record.name);
+      const existing = await fs.lstat(linkPath).catch(() => null);
+      if (existing?.isSymbolicLink() && (await this.linkIsOwned(linkPath, ownedTarget))) count += 1;
+    };
+    for (const dir of this.globalDirs()) await check(dir);
+    for (const root of await this.knownProjectRoots(registry)) {
+      for (const dir of this.projectDirs(root)) await check(dir);
+    }
+    return count;
   }
 
   // ---------------------------------------------------------------------------
@@ -722,66 +903,131 @@ export class SkillsStore {
   }
 
   async update(names?: string[]): Promise<SkillUpdateResult[]> {
+    await this.root();
     return this.serialize(async () => {
       const registry = await this.readRegistry();
       const next: Registry = registry;
       const wanted = new Set(names ?? registry.skills.map((record) => record.name));
       const results: SkillUpdateResult[] = [];
-      for (const name of [...wanted].sort()) {
-        const record = registry.skills.find((entry) => entry.name === name);
-        if (!record) {
-          results.push({ name, status: "skipped", message: "Not a managed skill" });
-          continue;
-        }
+
+      // Skills can share one clone (same url + ref); update each clone once.
+      const cloneKey = (url: string, ref: string | null) => this.repoDirFor(url, ref);
+      const cloneGroups = new Map<string, ManagedSkillRecord[]>();
+      for (const record of registry.skills) {
+        if (!wanted.has(record.name)) continue;
+        if (record.source.kind !== "git") continue;
+        const key = cloneKey(record.source.url, record.source.ref ?? null);
+        cloneGroups.set(key, [...(cloneGroups.get(key) ?? []), record]);
+      }
+
+      const cloneResults = new Map<string, SkillUpdateResult>();
+      for (const [key, records] of cloneGroups) {
+        const first = records[0];
+        if (first.source.kind !== "git") continue;
+        const gitSource = first.source;
         try {
-          if (record.source.kind === "git") {
-            const repoDir = this.repoDirFor(record.source.url, record.source.ref ?? null);
-            const before = await gitExec(["rev-parse", "HEAD"], repoDir).catch(() => null);
-            const head = await this.cloneOrUpdateRepo(repoDir, record.source.url, record.source.ref ?? null);
-            if (before === head) {
-              results.push({ name, status: "unchanged", message: null });
+          const repoDir = cloneKey(gitSource.url, gitSource.ref ?? null);
+          const previousHead = await gitExec(["rev-parse", "HEAD"], repoDir).catch(() => null);
+          const head = await this.cloneOrUpdateRepo(repoDir, gitSource.url, gitSource.ref ?? null);
+          const headChanged = previousHead !== null && previousHead !== head;
+          // The checkout must still contain every skill's subpath; otherwise
+          // restore the previous head so sibling skills in the clone survive.
+          for (const record of records) {
+            const skillDir = this.skillDirFor(record);
+            assertWithin(repoDir, skillDir);
+            if (!(await fs.access(path.join(skillDir, "SKILL.md")).then(() => true).catch(() => false))) {
+              // Restore the record's last known-good head, falling back to the
+              // clone's previous head; both may be needed for shared clones.
+              const restoreHead = record.head ?? previousHead;
+              if (restoreHead) await gitExec(["checkout", "--force", restoreHead], repoDir).catch(() => undefined);
+              throw new Error(`SKILL.md missing at ${path.relative(repoDir, skillDir) || "."} after update; kept previous version`);
+            }
+          }
+          for (const record of records) {
+            // Compare against the record's own head, not the clone's, so a
+            // clone shared by several skills reports each one honestly.
+            const changed = record.head !== null ? record.head !== head : headChanged || previousHead === null;
+            if (!changed) {
+              cloneResults.set(`${key}:${record.name}`, { name: record.name, status: "unchanged", message: null });
             } else {
               record.head = head;
               record.lastUpdatedAt = new Date().toISOString();
-              results.push({ name, status: "updated", message: `${before?.slice(0, 7) ?? "?"} -> ${head.slice(0, 7)}` });
+              cloneResults.set(`${key}:${record.name}`, {
+                name: record.name,
+                status: "updated",
+                message: `${record.head.slice(0, 7)} -> ${head.slice(0, 7)}`,
+              });
             }
-          } else {
-            const stat = await fs.stat(record.source.path).catch(() => null);
-            if (!stat?.isDirectory()) {
-              results.push({ name, status: "failed", message: `Source directory is gone: ${record.source.path}` });
-              continue;
-            }
-            const storeRoot = await this.root();
-            const skillDir = this.skillDirFor(record);
-            assertInside(storeRoot, skillDir);
-            // Stage, then swap, so a failed copy never destroys the store copy.
-            const staged = path.join(this.dataDir, `.staging-${crypto.randomBytes(6).toString("hex")}`);
-            try {
-              await copyDir(record.source.path, staged);
-              let backup: string | null = null;
-              if (await fs.stat(skillDir).then(() => true).catch(() => false)) {
-                backup = `${skillDir}.backup-${crypto.randomBytes(4).toString("hex")}`;
-                await fs.rename(skillDir, backup);
-              }
-              try {
-                await fs.rename(staged, skillDir);
-              } catch (error) {
-                if (backup) await fs.rename(backup, skillDir).catch(() => undefined);
-                throw error;
-              }
-              if (backup) await fs.rm(backup, { recursive: true, force: true });
-            } finally {
-              await fs.rm(staged, { recursive: true, force: true }).catch(() => undefined);
-            }
-            record.lastUpdatedAt = new Date().toISOString();
-            results.push({ name, status: "updated", message: "Re-copied from source" });
           }
         } catch (error) {
-          results.push({ name, status: "failed", message: error instanceof Error ? error.message : String(error) });
+          for (const record of records) {
+            cloneResults.set(`${key}:${record.name}`, {
+              name: record.name,
+              status: "failed",
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
+
+      // Local-source skills: stage, verify, swap.
+      for (const record of registry.skills) {
+        if (!wanted.has(record.name) || record.source.kind !== "local") continue;
+        try {
+          const stat = await fs.stat(record.source.path).catch(() => null);
+          if (!stat?.isDirectory()) {
+            results.push({ name: record.name, status: "failed", message: `Source directory is gone: ${record.source.path}` });
+            continue;
+          }
+          const storeRoot = await this.root();
+          const skillDir = this.skillDirFor(record);
+          assertInside(storeRoot, skillDir);
+          // Stage, then swap, so a failed copy never destroys the store copy.
+          const staged = path.join(this.dataDir, `.staging-${crypto.randomBytes(6).toString("hex")}`);
+          let backup: string | null = null;
+          try {
+            await copyDir(record.source.path, staged);
+            if (!(await fs.access(path.join(staged, "SKILL.md")).then(() => true).catch(() => false))) {
+              throw new Error(`Source at ${record.source.path} no longer contains a SKILL.md; kept the installed copy`);
+            }
+            if (await fs.stat(skillDir).then(() => true).catch(() => false)) {
+              backup = `${skillDir}.backup-${crypto.randomBytes(4).toString("hex")}`;
+              await fs.rename(skillDir, backup);
+            }
+            try {
+              await fs.rename(staged, skillDir);
+            } catch (error) {
+              if (backup) await fs.rename(backup, skillDir).catch(() => undefined);
+              throw error;
+            }
+          } finally {
+            await fs.rm(staged, { recursive: true, force: true }).catch(() => undefined);
+          }
+          record.lastUpdatedAt = new Date().toISOString();
+          results.push({ name: record.name, status: "updated", message: "Re-copied from source" });
+          // The backup of the previous content is removed only after the swap
+          // fully succeeded; a later registry-write failure cannot lose content
+          // because the swap itself already committed the new copy.
+          if (backup) await fs.rm(backup, { recursive: true, force: true }).catch(() => undefined);
+        } catch (error) {
+          results.push({
+            name: record.name,
+            status: "failed",
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      for (const record of registry.skills) {
+        if (!wanted.has(record.name)) continue;
+        if (record.source.kind === "git") {
+          const key = cloneKey(record.source.url, record.source.ref ?? null);
+          const result = cloneResults.get(`${key}:${record.name}`);
+          if (result) results.push(result);
         }
       }
       await this.writeRegistry(next);
-      return results;
+      return results.sort((a, b) => a.name.localeCompare(b.name));
     });
   }
 
@@ -797,21 +1043,27 @@ export class SkillsStore {
     return [...roots];
   }
 
+  /** All on-disk copies of an unmanaged skill across the scanned directories. */
+  private async findExternalCopies(name: string, allProjectRoots: string[]): Promise<Array<FoundSkill & { scan: ScanDir }>> {
+    const registry = await this.readRegistry();
+    if (registry.skills.some((record) => record.name === name)) return [];
+    const copies: Array<FoundSkill & { scan: ScanDir }> = [];
+    for (const scan of this.scanDirs(allProjectRoots)) {
+      const found = await identifySkill(path.join(scan.dir, name));
+      if (found && (found.name === name || path.basename(found.linkPath) === name)) copies.push({ ...found, scan });
+    }
+    return copies;
+  }
+
   /** Finds an unmanaged skill directory by skill name or directory name. */
   private async findUnmanagedDir(
     name: string,
     allProjectRoots: string[] = [],
   ): Promise<{ path: string; bundled: boolean } | null> {
     if (!isSafeSkillName(name)) return null;
-    const registry = await this.readRegistry();
-    if (registry.skills.some((record) => record.name === name)) return null;
-    for (const scan of this.scanDirs(allProjectRoots)) {
-      const found = await identifySkill(path.join(scan.dir, name));
-      if (found && (found.name === name || path.basename(found.linkPath) === name)) {
-        return { path: found.real, bundled: found.bundled };
-      }
-    }
-    return null;
+    const copies = await this.findExternalCopies(name, allProjectRoots);
+    const first = copies[0];
+    return first ? { path: first.real, bundled: first.bundled } : null;
   }
 }
 
@@ -822,16 +1074,35 @@ export async function readSkillMeta(skillDir: string): Promise<{ name: string; d
   const basename = path.basename(skillDir);
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
   if (!match) return { name: basename, description: null };
-  const frontmatter = match[1];
-  const nameMatch = /^name:\s*(.+)\s*$/m.exec(frontmatter);
-  const descriptionMatch = /^description:\s*(.+)\s*$/m.exec(frontmatter);
-  const frontName = (nameMatch?.[1] ?? "").trim().replace(/^["']|["']$/g, "");
-  return {
-    // An unsafe frontmatter name (path traversal, separators) falls back to the
-    // directory name, which is a real path segment by construction.
-    name: isSafeSkillName(frontName) ? frontName : basename,
-    description: descriptionMatch ? descriptionMatch[1].trim().replace(/^["']|["']$/g, "") : null,
+  const lines = match[1].split(/\r?\n/);
+  const scalarValue = (rawValue: string): string | null => {
+    const value = rawValue.trim().replace(/^["']|["']$/g, "");
+    if (value === ">" || value === "|" || value === ">-" || value === "|-") {
+      // Block scalar: join the indented lines that follow.
+      const collected: string[] = [];
+      for (const line of lines) {
+        if (/^\s/.test(line) && line.trim().length > 0) collected.push(line.trim());
+        else if (collected.length > 0) break;
+      }
+      return collected.join(" ");
+    }
+    return value.length > 0 ? value : null;
   };
+  let name: string | null = null;
+  let description: string | null = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const nameMatch = /^name:\s*(.*)$/.exec(lines[index]);
+    if (nameMatch && name === null) {
+      const value = scalarValue(nameMatch[1]);
+      name = value !== null && isSafeSkillName(value) ? value : basename;
+      continue;
+    }
+    const descriptionMatch = /^description:\s*(.*)$/.exec(lines[index]);
+    if (descriptionMatch && description === null) {
+      description = scalarValue(descriptionMatch[1]);
+    }
+  }
+  return { name: name ?? basename, description };
 }
 
 async function isDirectoryWithSkill(dir: string): Promise<boolean> {
@@ -873,20 +1144,21 @@ export function gitExec(args: string[], cwd: string, timeoutMs = 120_000): Promi
       { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) reject(new Error(`git ${args.join(" ")} failed: ${stderr || error.message}`));
-        else resolve(stdout);
+        else resolve(stdout.trim());
       },
     );
   });
 }
 
 /** An installed skill found on disk: the directory inside a skills dir, plus what it points to. */
-interface FoundSkill {
+export interface FoundSkill {
   /** The path inside the skills directory (a symlink when the skill is linked). */
   linkPath: string;
   /** The resolved real directory. */
   real: string;
   isSymlink: boolean;
   name: string;
+  description: string | null;
   bundled: boolean;
 }
 
@@ -901,6 +1173,7 @@ async function identifySkill(linkPath: string): Promise<FoundSkill | null> {
     real,
     isSymlink: stat.isSymbolicLink(),
     name,
+    description: meta?.description ?? null,
     bundled: BUNDLED_NAMES.has(name) || BUNDLED_NAMES.has(path.basename(linkPath)),
   };
 }

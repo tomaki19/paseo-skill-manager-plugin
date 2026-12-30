@@ -119,6 +119,20 @@ export const skillAddRpc = defineRpc({
   }),
 });
 
+export const skillAdoptRpc = defineRpc({
+  name: "skills.adopt",
+  permissions: ["daemon.manage"],
+  input: z.object({
+    name: z.string(),
+    /** The exact entry path from the listing; picks one copy as the source. */
+    path: z.string().optional(),
+  }),
+  output: z.object({
+    name: z.string(),
+    warnings: z.array(z.string()),
+  }),
+});
+
 export const skillRemoveRpc = defineRpc({
   name: "skills.remove",
   permissions: ["daemon.manage"],

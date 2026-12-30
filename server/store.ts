@@ -198,12 +198,14 @@ export class SkillsStore {
 
   /**
    * Lists every skill visible to the given project (or all skills on disk when
-   * no project is given), global and project scope together, deduplicated by
-   * resolved directory.
+   * no project is given), one entry per skill name. The same skill may exist in
+   * several directories (per-provider copies); all of them are locations of one
+   * entry, keyed by the name in SKILL.md frontmatter or the directory name.
    */
   async list(options: { projectRoot?: string | null; allProjectRoots: string[] }): Promise<SkillEntry[]> {
     const registry = await this.readRegistry();
     const byManagedName = new Map(registry.skills.map((record) => [record.name, record]));
+    const byManagedPath = new Map(registry.skills.map((record) => [path.resolve(this.skillDirFor(record)), record]));
 
     const scanRoots: Array<{ kind: "global" | "project"; dir: string; projectRoot: string | null }> = [];
     for (const dir of this.globalDirs()) scanRoots.push({ kind: "global", dir, projectRoot: null });
@@ -214,34 +216,30 @@ export class SkillsStore {
       for (const dir of this.projectDirs(root)) scanRoots.push({ kind: "project", dir, projectRoot: root });
     }
 
-    // Group found skill directories by resolved path so a skill linked into
-    // several scopes appears once with all of its locations.
     const entries = new Map<string, SkillEntry>();
     for (const scan of scanRoots) {
       for (const found of await listSkillDirs(scan.dir)) {
         const real = await fs.realpath(found).catch(() => found);
-        const managedRecord =
-          [...byManagedName.values()].find(
-            (record) => this.skillDirFor(record) === real || path.join(this.skillDirFor(record), "/") === path.join(real, "/"),
-          ) ?? null;
-        const existing = entries.get(real);
+        const meta = await readSkillMeta(real).catch(() => null);
+        const name = meta?.name || path.basename(found);
+        const managedRecord = byManagedName.get(name) ?? byManagedPath.get(real) ?? null;
         const location = { kind: scan.kind, dir: scan.dir, projectRoot: scan.projectRoot };
+        const existing = entries.get(name);
         if (existing) {
           if (!existing.locations.some((l) => l.dir === scan.dir)) existing.locations.push(location);
           continue;
         }
-        const meta = await readSkillMeta(real);
         const source: SkillSource = managedRecord
           ? managedRecord.source.kind === "git"
             ? { kind: "git", url: managedRecord.source.url, ref: managedRecord.source.ref, subpath: managedRecord.source.subpath }
             : { kind: "local", path: managedRecord.source.path }
-          : BUNDLED_NAMES.has(path.basename(real))
+          : BUNDLED_NAMES.has(name) || BUNDLED_NAMES.has(path.basename(found))
             ? { kind: "bundled" }
             : { kind: "external" };
-        entries.set(real, {
-          name: path.basename(found),
+        entries.set(name, {
+          name,
           description: meta?.description ?? null,
-          path: real,
+          path: managedRecord ? path.resolve(this.skillDirFor(managedRecord)) : real,
           locations: [location],
           managed: managedRecord !== null,
           bundled: source.kind === "bundled",
@@ -254,12 +252,11 @@ export class SkillsStore {
     }
     // Managed skills with no live link (disabled) would otherwise be invisible
     // and impossible to re-enable; append them with empty locations.
-    const seen = new Set(entries.keys());
     for (const record of registry.skills) {
+      if (entries.has(record.name)) continue;
       const real = path.resolve(this.skillDirFor(record));
-      if (seen.has(real)) continue;
       const meta = await readSkillMeta(real).catch(() => null);
-      entries.set(real, {
+      entries.set(record.name, {
         name: meta?.name || record.name,
         description: meta?.description ?? null,
         path: real,
@@ -520,21 +517,27 @@ export class SkillsStore {
     return [...roots];
   }
 
-  /** Finds an unmanaged skill directory by entry name across all scanned scopes. */
+  /** Finds an unmanaged skill directory by skill name or directory name. */
   private async findUnmanagedDir(
     name: string,
     allProjectRoots: string[] = [],
   ): Promise<{ path: string; bundled: boolean } | null> {
     const registry = await this.readRegistry();
     if (registry.skills.some((record) => record.name === name)) return null;
-    const roots: Array<{ kind: "global" | "project"; dir: string }> = [
-      ...this.globalDirs().map((dir) => ({ kind: "global" as const, dir })),
-      ...allProjectRoots.flatMap((root) => this.projectDirs(root).map((dir) => ({ kind: "project" as const, dir }))),
+    const scanDirs = [
+      ...this.globalDirs().map((dir) => ({ dir, kind: "global" as const })),
+      ...allProjectRoots.flatMap((root) => this.projectDirs(root).map((dir) => ({ dir, kind: "project" as const }))),
     ];
-    for (const scan of roots) {
-      const candidate = path.join(scan.dir, name);
-      if (await isDirectoryWithSkill(candidate)) {
-        return { path: await fs.realpath(candidate).catch(() => candidate), bundled: BUNDLED_NAMES.has(name) };
+    for (const scan of scanDirs) {
+      for (const found of await listSkillDirs(scan.dir)) {
+        const real = await fs.realpath(found).catch(() => found);
+        const meta = await readSkillMeta(real).catch(() => null);
+        const skillName = meta?.name || path.basename(real);
+        if (skillName !== name && path.basename(real) !== name) continue;
+        return {
+          path: real,
+          bundled: BUNDLED_NAMES.has(skillName) || BUNDLED_NAMES.has(path.basename(real)),
+        };
       }
     }
     return null;

@@ -78,6 +78,7 @@ function SkillRow({
   onToggle,
   onUpdate,
   onRemove,
+  onAdopt,
   busy,
 }: {
   entry: SkillEntry;
@@ -86,6 +87,7 @@ function SkillRow({
   onToggle: (entry: SkillEntry, enabled: boolean) => void;
   onUpdate: (name: string) => void;
   onRemove: (entry: SkillEntry) => void;
+  onAdopt: (entry: SkillEntry) => void;
   busy: boolean;
 }) {
   const globalLocation = entry.locations.find((location) => location.kind === "global");
@@ -145,11 +147,23 @@ function SkillRow({
               <Btn title="Update" onPress={() => onUpdate(entry.name)} theme={theme} disabled={busy} />
             ) : null}
           </>
+        ) : entry.source.kind === "external" ? (
+          <Btn
+            title="Adopt to manage"
+            onPress={() => onAdopt(entry)}
+            theme={theme}
+            disabled={busy}
+          />
         ) : null}
         {entry.source.kind !== "bundled" ? (
           <Btn title="Remove" onPress={() => onRemove(entry)} theme={theme} destructive disabled={busy} />
         ) : null}
       </View>
+      {entry.source.kind === "bundled" ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 11, marginTop: 2 }}>
+          Bundled Paseo skill: installed and updated by Paseo itself. Paseo's own skill settings control it.
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -443,6 +457,21 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
     });
   };
 
+  const onAdopt = (entry: SkillEntry) => {
+    const projectRoots = [
+      ...new Set(
+        entry.locations
+          .filter((location) => location.kind === "project" && location.projectRoot)
+          .map((location) => location.projectRoot as string),
+      ),
+    ];
+    const scope =
+      entry.locations.some((location) => location.kind === "global") || projectRoots.length === 0
+        ? { kind: "global" as const }
+        : { kind: "projects" as const, projectRoots };
+    addMutation.mutate({ source: { kind: "local", path: entry.path }, scope, overwrite: true });
+  };
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <View
@@ -501,9 +530,8 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
               currentProjectRoot={currentRoot}
               onToggle={onToggle}
               onUpdate={(name) => updateMutation.mutate({ names: [name] })}
-              onRemove={(entry) =>
-                entry.managed ? setConfirmRemove(entry) : setConfirmRemove(entry)
-              }
+              onRemove={(entry) => setConfirmRemove(entry)}
+              onAdopt={onAdopt}
               busy={busy}
             />
           )}
@@ -521,7 +549,9 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
               }}
             >
               Global skills are visible to every project. A skill installed per project appears only in the projects
-              you selected. Auto-update runs from Settings {"->"} Plugins {"->"} Skills manager.
+              you selected. External skills must be adopted once (copy into the plugin's store) before they can be
+              toggled or updated; removing an external skill deletes its directory. Bundled Paseo skills are managed
+              by Paseo itself. Auto-update runs from Settings {"->"} Plugins {"->"} Skills manager.
             </Text>
           }
         />

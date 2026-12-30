@@ -2,7 +2,7 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Switch, Text, View } from "react-native";
 import { skillsSettingsDefinition, type SkillsSettings } from "../shared/settings";
 
 interface Draft {
@@ -97,16 +97,15 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: 24, gap: 16 }}>
       <View>
         <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16 }}>Automatic updates</Text>
-        <Pressable
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: values.autoUpdate.enabled }}
-          onPress={() => update({ autoUpdate: { ...values.autoUpdate, enabled: !values.autoUpdate.enabled } })}
-          style={{ flexDirection: "row", marginTop: 8 }}
-        >
+        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8, gap: 8 }}>
+          <Switch
+            value={values.autoUpdate.enabled}
+            onValueChange={(enabled) => update({ autoUpdate: { ...values.autoUpdate, enabled } })}
+          />
           <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            {values.autoUpdate.enabled ? "[x]" : "[ ]"} Update git-sourced skills automatically
+            Update git-sourced skills automatically
           </Text>
-        </Pressable>
+        </View>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12, marginTop: 8 }}>
           Interval (minutes, 5 - 10080)
         </Text>
@@ -120,16 +119,15 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
           keyboardType="number-pad"
           style={{ ...inputStyle, marginTop: 4, maxWidth: 160 }}
         />
-        <Pressable
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: values.autoUpdate.notify }}
-          onPress={() => update({ autoUpdate: { ...values.autoUpdate, notify: !values.autoUpdate.notify } })}
-          style={{ flexDirection: "row", marginTop: 8 }}
-        >
+        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8, gap: 8 }}>
+          <Switch
+            value={values.autoUpdate.notify}
+            onValueChange={(notify) => update({ autoUpdate: { ...values.autoUpdate, notify } })}
+          />
           <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            {values.autoUpdate.notify ? "[x]" : "[ ]"} Notify when a skill is updated
+            Notify when a skill is updated
           </Text>
-        </Pressable>
+        </View>
       </View>
       <View>
         <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16 }}>

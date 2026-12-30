@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { FlatList, Pressable, Text, View } from "react-native";
+import { FlatList, Pressable, Switch, Text, View } from "react-native";
 import {
   skillAddRpc,
   skillAdoptRpc,
@@ -312,34 +312,30 @@ function AddSkillForm({
         <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12, marginRight: 8 }}>
           Install to:
         </Text>
-        <Pressable
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: globalScope }}
-          onPress={() => setGlobalScope((value) => !value)}
-          style={{ flexDirection: "row", alignItems: "center", marginRight: 12 }}
-        >
+        <View style={{ flexDirection: "row", alignItems: "center", marginRight: 12, gap: 8 }}>
+          <Switch value={globalScope} onValueChange={(value) => setGlobalScope(value)} />
           <Text style={{ color: globalScope ? theme.colors.accent ?? theme.colors.foreground : theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            {globalScope ? "[x]" : "[ ]"} Global
+            Global
           </Text>
-        </Pressable>
+        </View>
         {projects.map((project) => {
           const checked = selectedRoots.includes(project.rootPath);
           return (
-            <Pressable
-              key={project.id}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked }}
-              onPress={() =>
-                setSelectedRoots((roots) =>
-                  checked ? roots.filter((root) => root !== project.rootPath) : [...roots, project.rootPath],
-                )
-              }
-              style={{ marginRight: 12 }}
-            >
+            <View key={project.id} style={{ flexDirection: "row", alignItems: "center", marginRight: 12, gap: 8 }}>
+              <Switch
+                value={checked}
+                onValueChange={(value) =>
+                  setSelectedRoots((roots) =>
+                    value
+                      ? [...roots, project.rootPath]
+                      : roots.filter((root) => root !== project.rootPath),
+                  )
+                }
+              />
               <Text style={{ color: checked ? theme.colors.accent ?? theme.colors.foreground : theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-                {checked ? "[x]" : "[ ]"} {project.displayName}
+                {project.displayName}
               </Text>
-            </Pressable>
+            </View>
           );
         })}
       </View>

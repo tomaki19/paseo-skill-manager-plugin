@@ -1,9 +1,9 @@
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { ScrollView, SettingsCard, SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { FlatList, Pressable, Switch, Text, View } from "react-native";
+import { FlatList, Pressable, Text, View } from "react-native";
 import {
   skillAddRpc,
   skillAdoptRpc,
@@ -316,37 +316,33 @@ function AddSkillForm({
           }}
         />
       )}
-      <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8, flexWrap: "wrap" }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12, marginRight: 8 }}>
-          Install to:
-        </Text>
-        <View style={{ flexDirection: "row", alignItems: "center", marginRight: 12, gap: 8 }}>
-          <Switch value={globalScope} onValueChange={(value) => setGlobalScope(value)} />
-          <Text style={{ color: globalScope ? theme.colors.accent ?? theme.colors.foreground : theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            Global
-          </Text>
-        </View>
-        {projects.map((project) => {
-          const checked = selectedRoots.includes(project.rootPath);
-          return (
-            <View key={project.id} style={{ flexDirection: "row", alignItems: "center", marginRight: 12, gap: 8 }}>
-              <Switch
-                value={checked}
-                onValueChange={(value) =>
-                  setSelectedRoots((roots) =>
-                    value
-                      ? [...roots, project.rootPath]
-                      : roots.filter((root) => root !== project.rootPath),
-                  )
-                }
-              />
-              <Text style={{ color: checked ? theme.colors.accent ?? theme.colors.foreground : theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-                {project.displayName}
-              </Text>
-            </View>
-          );
-        })}
-      </View>
+      <Text
+        style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12, marginTop: 12, marginBottom: 6 }}
+      >
+        Install to
+      </Text>
+      <ScrollView style={{ maxHeight: 260, flexGrow: 0 }}>
+        <SettingsCard>
+          <SettingsSwitch
+            label="Global"
+            hint="Visible to every project."
+            value={globalScope}
+            onValueChange={setGlobalScope}
+          />
+          {projects.map((project) => (
+            <SettingsSwitch
+              key={project.id}
+              label={project.displayName}
+              value={selectedRoots.includes(project.rootPath)}
+              onValueChange={(value) =>
+                setSelectedRoots((roots) =>
+                  value ? [...roots, project.rootPath] : roots.filter((root) => root !== project.rootPath),
+                )
+              }
+            />
+          ))}
+        </SettingsCard>
+      </ScrollView>
       <View style={{ flexDirection: "row", marginTop: 8 }}>
         <Btn
           title="Add skill"

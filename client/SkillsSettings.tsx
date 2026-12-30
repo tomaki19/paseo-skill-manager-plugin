@@ -1,8 +1,8 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
-import { TextInput } from "@getpaseo/plugin/client/ui";
+import { SettingsCard, SettingsInput, SettingsSection, SettingsSwitch, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { skillsSettingsDefinition, type SkillsSettings } from "../shared/settings";
 
 interface Draft {
@@ -16,6 +16,8 @@ interface Draft {
 export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
   const settings = useSettings(skillsSettingsDefinition);
   const [draft, setDraft] = useState<Draft | null>(null);
+  // SettingsInput owns its text, so a reset has to remount it.
+  const [resetCount, setResetCount] = useState(0);
 
   // When the saved document changes underneath (another client saved), drop a
   // draft that was captured against an older revision so Save cannot clobber it.
@@ -37,14 +39,14 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
 
   if (settings.status === "loading") {
     return (
-      <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+      <View>
         <Text style={{ color: theme.colors.foregroundMuted }}>Loading settings…</Text>
       </View>
     );
   }
   if (settings.status === "error") {
     return (
-      <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+      <View>
         <Text style={{ color: theme.colors.statusDanger }}>Settings error: {settings.error}</Text>
         <Pressable
           accessibilityRole="button"
@@ -58,7 +60,7 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
   }
   if (settings.status === "invalid") {
     return (
-      <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+      <View>
         <Text style={{ color: theme.colors.statusDanger }}>Invalid stored settings: {settings.error}</Text>
         <Pressable
           accessibilityRole="button"
@@ -94,69 +96,66 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
     values.autoUpdate.intervalMinutes <= 10080;
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: 24, gap: 16 }}>
-      <View>
-        <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16 }}>Automatic updates</Text>
-        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8, gap: 8 }}>
-          <Switch
+    <View style={{ gap: 16 }}>
+      <SettingsSection title="Automatic updates">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Update skills automatically"
+            hint="Checks skills installed from Git and applies new versions."
             value={values.autoUpdate.enabled}
             onValueChange={(enabled) => update({ autoUpdate: { ...values.autoUpdate, enabled } })}
           />
-          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            Update git-sourced skills automatically
-          </Text>
-        </View>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12, marginTop: 8 }}>
-          Interval (minutes, 5 - 10080)
-        </Text>
-        <TextInput
-          value={String(values.autoUpdate.intervalMinutes)}
-          onChangeText={(text) =>
-            update({
-              autoUpdate: { ...values.autoUpdate, intervalMinutes: Number.parseInt(text, 10) || 0 },
-            })
-          }
-          keyboardType="number-pad"
-          style={{ ...inputStyle, marginTop: 4, maxWidth: 160 }}
-        />
-        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8, gap: 8 }}>
-          <Switch
+          <SettingsInput
+            key={`${editDraft.revision}:${resetCount}`}
+            label="Update interval"
+            hint="Minutes between checks, from 5 to 10080."
+            initialValue={String(values.autoUpdate.intervalMinutes)}
+            onChangeText={(text) =>
+              update({
+                autoUpdate: { ...values.autoUpdate, intervalMinutes: Number.parseInt(text, 10) || 0 },
+              })
+            }
+          />
+          <SettingsSwitch
+            label="Notify about updates"
+            hint="Sends a notification when a skill is updated."
             value={values.autoUpdate.notify}
             onValueChange={(notify) => update({ autoUpdate: { ...values.autoUpdate, notify } })}
           />
-          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            Notify when a skill is updated
-          </Text>
-        </View>
-      </View>
-      <View>
-        <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16 }}>
-          Global skills directories
-        </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
-          Relative to the home directory, one per line.
-        </Text>
-        <TextInput
-          value={editDraft.rawGlobalTargets}
-          onChangeText={(text) => setDraft({ ...editDraft, rawGlobalTargets: text })}
-          multiline
-          style={{ ...inputStyle, marginTop: 4, minHeight: 60 }}
-        />
-      </View>
-      <View>
-        <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16 }}>
-          Project skills directories
-        </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
-          Relative to each project root, one per line.
-        </Text>
-        <TextInput
-          value={editDraft.rawProjectTargets}
-          onChangeText={(text) => setDraft({ ...editDraft, rawProjectTargets: text })}
-          multiline
-          style={{ ...inputStyle, marginTop: 4, minHeight: 60 }}
-        />
-      </View>
+        </SettingsCard>
+      </SettingsSection>
+      <SettingsSection title="Global skills directories">
+        <SettingsCard>
+          <View style={{ padding: 16, gap: 8 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+              Relative to the home directory, one per line.
+            </Text>
+            <TextInput
+              accessibilityLabel="Global skills directories"
+              value={editDraft.rawGlobalTargets}
+              onChangeText={(text) => setDraft({ ...editDraft, rawGlobalTargets: text })}
+              multiline
+              style={{ ...inputStyle, minHeight: 72 }}
+            />
+          </View>
+        </SettingsCard>
+      </SettingsSection>
+      <SettingsSection title="Project skills directories">
+        <SettingsCard>
+          <View style={{ padding: 16, gap: 8 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+              Relative to each project root, one per line.
+            </Text>
+            <TextInput
+              accessibilityLabel="Project skills directories"
+              value={editDraft.rawProjectTargets}
+              onChangeText={(text) => setDraft({ ...editDraft, rawProjectTargets: text })}
+              multiline
+              style={{ ...inputStyle, minHeight: 72 }}
+            />
+          </View>
+        </SettingsCard>
+      </SettingsSection>
       <View style={{ flexDirection: "row", gap: 12 }}>
         <Pressable
           accessibilityRole="button"
@@ -186,7 +185,10 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
         <Pressable
           accessibilityRole="button"
           onPress={() => {
-            void settings.reset().then(() => setDraft(null));
+            void settings.reset().then(() => {
+              setDraft(null);
+              setResetCount((count) => count + 1);
+            });
           }}
           style={{
             paddingHorizontal: 12,
@@ -200,6 +202,6 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
         </Pressable>
       </View>
       {settings.saveError ? <Text style={{ color: theme.colors.statusDanger }}>{settings.saveError}</Text> : null}
-    </ScrollView>
+    </View>
   );
 }

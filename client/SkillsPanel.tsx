@@ -486,12 +486,12 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
       name: entry.name,
       enabled,
       projectRoot: entry.scopeKind === "projects" ? (currentRoot ?? undefined) : undefined,
-      locationDir: entry.locations[0]?.dir,
+      locationDirs: entry.locations.map((location) => location.dir),
     });
   };
 
   const onAdopt = (entry: SkillEntry) => {
-    adoptMutation.mutate({ name: entry.name, path: entry.path, locationDir: entry.locations[0]?.dir });
+    adoptMutation.mutate({ name: entry.name, path: entry.path, locationDirs: entry.locations.map((location) => location.dir) });
   };
 
   return (
@@ -654,7 +654,7 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
                 removeMutation.mutate({
                   name: confirmRemove.name,
                   path: confirmRemove.managed ? confirmRemove.path : undefined,
-                  locationDir: confirmRemove.locations[0]?.dir,
+                  locationDirs: confirmRemove.locations.map((location) => location.dir),
                   confirmExternal: !confirmRemove.managed,
                 })
               }

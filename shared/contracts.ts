@@ -129,8 +129,8 @@ export const skillAdoptRpc = defineRpc({
     name: z.string(),
     /** The exact entry path from the listing; picks one copy as the source. */
     path: z.string().optional(),
-    /** The skills directory the entry was found in (e.g. inside a worktree). */
-    locationDir: z.string().optional(),
+    /** Skills directories the entry was found in (e.g. inside a worktree). */
+    locationDirs: z.array(z.string()).optional(),
   }),
   output: z.object({
     name: z.string(),
@@ -145,8 +145,8 @@ export const skillRemoveRpc = defineRpc({
     name: z.string(),
     /** The exact entry path from the listing; picks one copy when several exist. */
     path: z.string().optional(),
-    /** The skills directory the entry was found in (e.g. inside a worktree). */
-    locationDir: z.string().optional(),
+    /** Skills directories the entry was found in (e.g. inside a worktree). */
+    locationDirs: z.array(z.string()).optional(),
     /** Required to delete an unmanaged (external) skill directory. */
     confirmExternal: z.boolean().optional(),
   }),
@@ -164,8 +164,8 @@ export const skillSetEnabledRpc = defineRpc({
     enabled: z.boolean(),
     /** Toggles one project instead of the whole skill. Only for project-scoped managed skills. */
     projectRoot: z.string().optional(),
-    /** The skills directory the entry was found in (e.g. inside a worktree). */
-    locationDir: z.string().optional(),
+    /** Skills directories the entry was found in (e.g. inside a worktree). */
+    locationDirs: z.array(z.string()).optional(),
   }),
   output: z.object({
     ok: z.boolean(),

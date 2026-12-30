@@ -1,0 +1,161 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { SkillsStore } from "./server/store";
+import { DEFAULT_SETTINGS, skillsSettingsDefinition, type SkillsSettings } from "./shared/settings";
+import {
+  skillAddRpc,
+  skillRemoveRpc,
+  skillsListRpc,
+  skillSetEnabledRpc,
+  skillUpdateRpc,
+  type SkillUpdateResult,
+} from "./shared/contracts";
+
+async function readSettingsOrDefault(
+  settings: ReturnType<PluginServerContext["registerSettings"]>,
+): Promise<SkillsSettings> {
+  const state = await settings.read();
+  if (state.status === "ready") return state.values as SkillsSettings;
+  return DEFAULT_SETTINGS;
+}
+
+async function listProjectRoots(paseo: PluginServerContext["paseo"]): Promise<
+  Array<{ id: string; displayName: string; rootPath: string }>
+> {
+  try {
+    const result = await paseo.projects.list();
+    return (result.projects ?? []).map((project) => ({
+      id: project.projectId,
+      displayName: project.projectDisplayName,
+      rootPath: project.projectRootPath,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export default function contribute(server: PluginServerContext) {
+  const settings = server.registerSettings(skillsSettingsDefinition);
+  let currentTargets: { globalTargets: string[]; projectTargets: string[] } = {
+    globalTargets: DEFAULT_SETTINGS.globalTargets,
+    projectTargets: DEFAULT_SETTINGS.projectTargets,
+  };
+  const store = new SkillsStore(server.dataDir, () => currentTargets);
+
+  async function refreshTargets(): Promise<void> {
+    currentTargets = await readSettingsOrDefault(settings);
+  }
+
+  void refreshTargets();
+
+  server.handle(skillsListRpc, async (input, context) => {
+    await refreshTargets();
+    const projects = await listProjectRoots(context.paseo);
+    let currentProjectRoot: string | null = null;
+    if (input.workspaceId) {
+      try {
+        const workspaces = await context.paseo.workspaces.list();
+        const entries = (workspaces as { entries?: Array<{ id?: string; workspaceDirectory?: string | null; projectRootPath?: string | null }> }).entries ?? [];
+        const match = entries.find((workspace) => workspace.id === input.workspaceId) ?? null;
+        if (match) {
+          currentProjectRoot = match.workspaceDirectory ?? match.projectRootPath ?? null;
+        }
+      } catch {
+        currentProjectRoot = null;
+      }
+    }
+    const entries = await store.list({
+      projectRoot: currentProjectRoot,
+      allProjectRoots: projects.map((project) => project.rootPath),
+    });
+    return {
+      entries,
+      projects,
+      currentProjectRoot,
+      globalTargets: currentTargets.globalTargets,
+      projectTargets: currentTargets.projectTargets,
+    };
+  });
+
+  server.handle(skillAddRpc, async (input) => {
+    await refreshTargets();
+    return store.add({ source: input.source, scope: input.scope, overwrite: input.overwrite });
+  });
+
+  server.handle(skillRemoveRpc, async (input) => {
+    await refreshTargets();
+    const projects = await listProjectRoots(server.paseo);
+    return store.remove({
+      name: input.name,
+      confirmExternal: input.confirmExternal,
+      allProjectRoots: projects.map((project) => project.rootPath),
+    });
+  });
+
+  server.handle(skillSetEnabledRpc, async (input) => {
+    await refreshTargets();
+    const projects = await listProjectRoots(server.paseo);
+    return store.setEnabled({
+      name: input.name,
+      enabled: input.enabled,
+      projectRoot: input.projectRoot,
+      allProjectRoots: projects.map((project) => project.rootPath),
+    });
+  });
+
+  server.handle(skillUpdateRpc, async (input) => {
+    await refreshTargets();
+    return { results: await store.update(input.names) };
+  });
+
+  // Auto-update loop: on each tick, update every managed git skill and notify
+  // when something changed. Local-source skills are only refreshed manually.
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let updating = false;
+
+  async function runAutoUpdate(): Promise<void> {
+    if (updating) return;
+    updating = true;
+    try {
+      const values = await readSettingsOrDefault(settings);
+      if (!values.autoUpdate.enabled) return;
+      const results: SkillUpdateResult[] = await store.update(undefined);
+      const changed = results.filter((result) => result.status === "updated");
+      const failed = results.filter((result) => result.status === "failed");
+      if (values.autoUpdate.notify && (changed.length > 0 || failed.length > 0)) {
+        const lines = [
+          ...changed.map((result) => `Updated ${result.name} (${result.message ?? ""})`),
+          ...failed.map((result) => `Failed to update ${result.name}: ${result.message ?? ""}`),
+        ];
+        await server.notifications.send({
+          title: "Skills auto-update",
+          body: lines.join("\n"),
+          key: `skills-auto-update-${changed.map((result) => result.name).join(",")}-${failed.map((result) => result.name).join(",")}`,
+        });
+      }
+    } catch (error) {
+      console.error("[paseo-skills-manager] auto-update failed:", error);
+    } finally {
+      updating = false;
+    }
+  }
+
+  function scheduleAutoUpdate(): void {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    void readSettingsOrDefault(settings).then((values) => {
+      if (!values.autoUpdate.enabled) return;
+      timer = setInterval(() => void runAutoUpdate(), values.autoUpdate.intervalMinutes * 60_000);
+      void runAutoUpdate();
+    });
+  }
+
+  scheduleAutoUpdate();
+  const unsubscribeSettings = settings.subscribe(() => scheduleAutoUpdate());
+
+  return () => {
+    unsubscribeSettings();
+    if (timer) clearInterval(timer);
+  };
+}

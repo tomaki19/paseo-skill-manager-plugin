@@ -1,0 +1,9 @@
+{
+  "id": "paseo-skills-manager",
+  "name": "Skills manager",
+  "description": "Lists and manages the agent skills visible to each project: add, remove, enable, disable and update skills globally or per project.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.23.2"
+  }
+}

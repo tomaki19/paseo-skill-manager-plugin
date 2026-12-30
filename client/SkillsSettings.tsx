@@ -101,6 +101,9 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
           <Switch
             value={values.autoUpdate.enabled}
             onValueChange={(enabled) => update({ autoUpdate: { ...values.autoUpdate, enabled } })}
+            trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
+            thumbColor={theme.colors.foreground}
+            ios_backgroundColor={theme.colors.border}
           />
           <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
             Update git-sourced skills automatically
@@ -123,6 +126,9 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
           <Switch
             value={values.autoUpdate.notify}
             onValueChange={(notify) => update({ autoUpdate: { ...values.autoUpdate, notify } })}
+            trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
+            thumbColor={theme.colors.foreground}
+            ios_backgroundColor={theme.colors.border}
           />
           <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
             Notify when a skill is updated

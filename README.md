@@ -14,7 +14,7 @@ Paseo has no native per-project skill management. Skills reach coding agents thr
 | Feature | How it works |
 | --- | --- |
 | List | One row per skill (keyed by the name in `SKILL.md` frontmatter), with all install locations aggregated and badges for scope, managed/external/bundled state |
-| Add | From a Git repository (branch/tag + optional subpath) or a local folder containing a `SKILL.md`; installs globally or into selected projects |
+| Add | Browse online skill inventories (skills.sh by default) and install a hit with one click, or enter a Git repository (branch/tag + optional subpath) or a local folder containing a `SKILL.md` manually; installs globally or into selected projects |
 | Remove | Managed skills are removed everywhere (links + store copy); external skills are deleted from disk after confirmation; bundled Paseo skills are read-only |
 | Enable / disable | Link/unlink. Project-scoped skills toggle per project; enabling a global skill for one project converts it to project scope (directory-based discovery has no per-project opt-out of global visibility) |
 | Adopt | External skills can be adopted into the managed store with one tap, which unlocks toggle/update/remove for them |
@@ -38,7 +38,7 @@ Requires Paseo >= 0.23.2 and `git` on the daemon host for Git-sourced skills. Af
 
 Open the **Skills** screen from the sidebar header row "Skills". Skills are grouped into a **Global** section and one section per workspace; a skill linked in several places appears in each of them.
 
-- **Add skill** opens a form: choose Git repo or local folder, then choose Global and/or specific projects.
+- **Add skill** opens a form with three modes: **Browse** searches the online inventories configured in Settings and a "Use" button turns a hit into a Git install; **Git repo** and **Local folder** take a manual source. Then choose Global and/or specific projects.
 - **Adopt to manage** on an external skill copies it into the plugin store and takes over its links.
 - **Remove** asks for confirmation and shows the exact path that will be deleted. For a symlinked skill only the link is removed — the real folder it points to survives.
 - **Update all** refreshes every managed skill.
@@ -48,13 +48,15 @@ Settings live in **Settings -> Plugins -> Skills manager**:
 - Auto-update (off by default), interval in minutes, and update notifications. Auto-update covers Git-sourced skills only.
 - Global skills directories (default: `.agents/skills`, `.claude/skills`, `.codex/skills` relative to the home directory).
 - Project skills directories (default: `.agents/skills`, `.claude/skills` relative to each project root).
+- Online skill inventories searched by the browser (default: `https://skills.sh`), one base URL per line; each must expose `<url>/api/search?q=`.
 
 ## Architecture
 
 ```
-shared/contracts.ts    Zod RPC contracts (list, add, remove, set-enabled, update)
+shared/contracts.ts    Zod RPC contracts (list, search, add, remove, set-enabled, update)
 shared/settings.ts     Settings schema with defaults
 server/store.ts        Store, scanner, link management, git operations
+server/inventories.ts  Online inventory search (skills.sh-compatible /api/search)
 index.server.ts        RPC handlers + auto-update loop
 client/SkillsScreen.tsx  Global skills screen (grouped by scope and workspace)
 client/SkillsSidebarItem.tsx  Sidebar header row that opens the screen

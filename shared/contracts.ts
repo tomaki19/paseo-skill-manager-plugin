@@ -192,3 +192,35 @@ export const skillUpdateRpc = defineRpc({
 });
 
 export type SkillUpdateResult = z.infer<typeof skillUpdateResultSchema>;
+
+/** One hit from an online skill inventory, mapped to a Git source the plugin can install. */
+export const skillSearchResultSchema = z.object({
+  /** Base URL of the inventory the hit came from. */
+  inventory: z.string(),
+  /** Skill name (slug). */
+  name: z.string(),
+  /** Repository the skill lives in, e.g. "owner/repo". */
+  source: z.string(),
+  /** Git clone URL derived from the source. */
+  url: z.string(),
+  /** Subpath of the skill inside the repository, when it is not at the root. */
+  subpath: z.string().optional(),
+  installs: z.number().nullable(),
+});
+
+export type SkillSearchResult = z.infer<typeof skillSearchResultSchema>;
+
+export const skillSearchRpc = defineRpc({
+  name: "skills.search",
+  permissions: ["workspace.read"],
+  input: z.object({
+    query: z.string().min(1).max(200),
+    /** Overrides the configured inventories. */
+    inventories: z.array(z.string()).optional(),
+  }),
+  output: z.object({
+    results: z.array(skillSearchResultSchema),
+    /** Non-fatal problems, e.g. one inventory could not be reached. */
+    warnings: z.array(z.string()),
+  }),
+});

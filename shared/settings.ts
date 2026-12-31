@@ -5,6 +5,7 @@ export const DEFAULT_SETTINGS = {
   autoUpdate: { enabled: false, intervalMinutes: 1440, notify: true },
   globalTargets: [".agents/skills", ".claude/skills", ".codex/skills"],
   projectTargets: [".agents/skills", ".claude/skills"],
+  inventories: ["https://skills.sh"],
 };
 
 const autoUpdateSchema = z.object({
@@ -23,6 +24,8 @@ export const skillsSettingsSchema = z.object({
   globalTargets: z.array(z.string()).min(1).default(DEFAULT_SETTINGS.globalTargets),
   /** Skills directories relative to each project root (or absolute). */
   projectTargets: z.array(z.string()).min(1).default(DEFAULT_SETTINGS.projectTargets),
+  /** Online skill inventories searched by the skill browser; each must expose `<base>/api/search?q=`. */
+  inventories: z.array(z.string()).min(1).default(DEFAULT_SETTINGS.inventories),
 });
 
 export type SkillsSettings = z.infer<typeof skillsSettingsSchema>;

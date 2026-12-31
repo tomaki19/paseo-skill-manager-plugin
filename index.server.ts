@@ -8,10 +8,12 @@ import {
   skillAdoptRpc,
   skillRemoveRpc,
   skillsListRpc,
+  skillSearchRpc,
   skillSetEnabledRpc,
   skillUpdateRpc,
   type SkillUpdateResult,
 } from "./shared/contracts";
+import { searchInventories } from "./server/inventories";
 
 async function readSettingsOrDefault(
   settings: ReturnType<PluginServerContext["registerSettings"]>,
@@ -45,9 +47,11 @@ async function listProjectRoots(
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(skillsSettingsDefinition);
-  let currentTargets: { globalTargets: string[]; projectTargets: string[] } = {
+  let currentTargets: SkillsSettings = {
+    autoUpdate: DEFAULT_SETTINGS.autoUpdate,
     globalTargets: DEFAULT_SETTINGS.globalTargets,
     projectTargets: DEFAULT_SETTINGS.projectTargets,
+    inventories: DEFAULT_SETTINGS.inventories,
   };
   const store = new SkillsStore(server.dataDir, () => currentTargets);
 
@@ -105,6 +109,12 @@ export default function contribute(server: PluginServerContext) {
       projectTargets: currentTargets.projectTargets,
       warnings,
     };
+  });
+
+  server.handle(skillSearchRpc, async (input) => {
+    await refreshTargets();
+    const inventories = input.inventories ?? currentTargets.inventories;
+    return searchInventories(input.query, inventories);
   });
 
   server.handle(skillAddRpc, async (input) => {

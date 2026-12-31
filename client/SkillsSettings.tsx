@@ -11,6 +11,7 @@ interface Draft {
   revision: string;
   rawGlobalTargets: string;
   rawProjectTargets: string;
+  rawInventories: string;
 }
 
 export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
@@ -81,6 +82,7 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
       revision: settings.revision,
       rawGlobalTargets: settings.values.globalTargets.join("\n"),
       rawProjectTargets: settings.values.projectTargets.join("\n"),
+      rawInventories: settings.values.inventories.join("\n"),
     };
   const { values } = editDraft;
   const update = (patch: Partial<SkillsSettings>) =>
@@ -88,10 +90,12 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
 
   const parsedGlobalTargets = editDraft.rawGlobalTargets.split("\n").map((line) => line.trim()).filter(Boolean);
   const parsedProjectTargets = editDraft.rawProjectTargets.split("\n").map((line) => line.trim()).filter(Boolean);
+  const parsedInventories = editDraft.rawInventories.split("\n").map((line) => line.trim()).filter(Boolean);
   const canSave =
     !settings.saving &&
     parsedGlobalTargets.length > 0 &&
     parsedProjectTargets.length > 0 &&
+    parsedInventories.length > 0 &&
     values.autoUpdate.intervalMinutes >= 5 &&
     values.autoUpdate.intervalMinutes <= 10080;
 
@@ -156,6 +160,22 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
           </View>
         </SettingsCard>
       </SettingsSection>
+      <SettingsSection title="Online skill inventories">
+        <SettingsCard>
+          <View style={{ padding: 16, gap: 8 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+              Searched by the skill browser, one base URL per line. Each must expose &lt;url&gt;/api/search?q=.
+            </Text>
+            <TextInput
+              accessibilityLabel="Online skill inventories"
+              value={editDraft.rawInventories}
+              onChangeText={(text) => setDraft({ ...editDraft, rawInventories: text })}
+              multiline
+              style={{ ...inputStyle, minHeight: 48 }}
+            />
+          </View>
+        </SettingsCard>
+      </SettingsSection>
       <View style={{ flexDirection: "row", gap: 12 }}>
         <Pressable
           accessibilityRole="button"
@@ -163,7 +183,12 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
           onPress={() => {
             void settings
               .save(
-                { ...values, globalTargets: parsedGlobalTargets, projectTargets: parsedProjectTargets },
+                {
+                  ...values,
+                  globalTargets: parsedGlobalTargets,
+                  projectTargets: parsedProjectTargets,
+                  inventories: parsedInventories,
+                },
                 editDraft.revision,
               )
               .then((saved) => {

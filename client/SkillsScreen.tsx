@@ -9,9 +9,11 @@ import {
   skillAdoptRpc,
   skillRemoveRpc,
   skillsListRpc,
+  skillSearchRpc,
   skillSetEnabledRpc,
   skillUpdateRpc,
   type SkillEntry,
+  type SkillSearchResult,
 } from "../shared/contracts";
 
 type ScreenProps = PluginScreenProps;
@@ -197,18 +199,42 @@ function AddSkillForm({
   }) => void;
   busy: boolean;
 }) {
-  const [mode, setMode] = useState<"git" | "local">("git");
+  const [mode, setMode] = useState<"browse" | "git" | "local">("browse");
   const [url, setUrl] = useState("");
   const [ref, setRef] = useState("");
   const [subpath, setSubpath] = useState("");
   const [localPath, setLocalPath] = useState("");
   const [globalScope, setGlobalScope] = useState(false);
   const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+
+  const searchSkills = useRpc(skillSearchRpc);
+  const searchMutation = useMutation({
+    mutationFn: (text: string) => searchSkills({ query: text }),
+  });
 
   const canSubmit =
     !busy &&
+    mode !== "browse" &&
     (mode === "git" ? url.trim().length > 0 : localPath.trim().length > 0) &&
     (globalScope || selectedRoots.length > 0);
+
+  const inputStyle = {
+    color: theme.colors.foreground,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    fontSize: theme.fontSize?.sm ?? 12,
+  } as const;
+
+  const useResult = (result: SkillSearchResult) => {
+    setMode("git");
+    setUrl(result.url);
+    setRef("");
+    setSubpath(result.subpath ?? "");
+  };
 
   return (
     <View style={{ padding: 12, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
@@ -216,7 +242,7 @@ function AddSkillForm({
         Add a skill
       </Text>
       <View style={{ flexDirection: "row", marginBottom: 8 }}>
-        {(["git", "local"] as const).map((value) => (
+        {(["browse", "git", "local"] as const).map((value) => (
           <Pressable
             key={value}
             accessibilityRole="button"
@@ -235,12 +261,79 @@ function AddSkillForm({
                 fontSize: theme.fontSize?.sm ?? 12,
               }}
             >
-              {value === "git" ? "Git repo" : "Local folder"}
+              {value === "browse" ? "Browse" : value === "git" ? "Git repo" : "Local folder"}
             </Text>
           </Pressable>
         ))}
       </View>
-      {mode === "git" ? (
+      {mode === "browse" ? (
+        <View>
+          <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8 }}>
+            <TextInput
+              placeholder="Search online skill inventories"
+              placeholderTextColor={theme.colors.foregroundMuted}
+              value={query}
+              onChangeText={setQuery}
+              autoCapitalize="none"
+              autoCorrect={false}
+              onSubmitEditing={() => {
+                if (query.trim().length > 0) searchMutation.mutate(query.trim());
+              }}
+              style={{ flex: 1, ...inputStyle, marginRight: 6 }}
+            />
+            <Btn
+              title="Search"
+              theme={theme}
+              busy={searchMutation.isPending}
+              disabled={query.trim().length === 0}
+              onPress={() => searchMutation.mutate(query.trim())}
+            />
+          </View>
+          {searchMutation.isPending ? (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12, marginBottom: 6 }}>
+              Searching…
+            </Text>
+          ) : null}
+          {searchMutation.isError ? (
+            <Text style={{ color: theme.colors.statusDanger, fontSize: theme.fontSize?.sm ?? 12, marginBottom: 6 }}>
+              Search failed: {(searchMutation.error as Error).message}
+            </Text>
+          ) : null}
+          {searchMutation.data?.warnings?.length ? (
+            <Text style={{ color: theme.colors.statusWarning, fontSize: theme.fontSize?.sm ?? 12, marginBottom: 6 }}>
+              {searchMutation.data.warnings.join("; ")}
+            </Text>
+          ) : null}
+          <ScrollView style={{ maxHeight: 220, flexGrow: 0 }}>
+            {(searchMutation.data?.results ?? []).map((result) => (
+              <View
+                key={`${result.inventory}:${result.source}:${result.name}`}
+                style={{
+                  paddingVertical: 6,
+                  borderBottomWidth: 1,
+                  borderBottomColor: theme.colors.border,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                  <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}>
+                    {result.name}
+                  </Text>
+                  <Btn title="Use" theme={theme} onPress={() => useResult(result)} />
+                </View>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+                  {result.source}
+                  {result.installs !== null ? ` · ${result.installs.toLocaleString()} installs` : ""}
+                </Text>
+              </View>
+            ))}
+            {searchMutation.isSuccess && (searchMutation.data?.results.length ?? 0) === 0 ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12, paddingVertical: 6 }}>
+                No skills found. Try another query.
+              </Text>
+            ) : null}
+          </ScrollView>
+        </View>
+      ) : mode === "git" ? (
         <View>
           <TextInput
             placeholder="https://github.com/owner/repo.git"
@@ -346,26 +439,28 @@ function AddSkillForm({
           ))}
         </SettingsCard>
       </ScrollView>
-      <View style={{ flexDirection: "row", marginTop: 8 }}>
-        <Btn
-          title="Add skill"
-          theme={theme}
-          busy={busy}
-          disabled={!canSubmit}
-          onPress={() =>
-            onAdd({
-              source:
-                mode === "git"
-                  ? { kind: "git", url: url.trim(), ref: ref.trim() || undefined, subpath: subpath.trim() || undefined }
-                  : { kind: "local", path: localPath.trim() },
-              scope: globalScope
-                ? { kind: "global" }
-                : { kind: "projects", projectRoots: selectedRoots },
-              overwrite: false,
-            })
-          }
-        />
-      </View>
+      {mode !== "browse" ? (
+        <View style={{ flexDirection: "row", marginTop: 8 }}>
+          <Btn
+            title="Add skill"
+            theme={theme}
+            busy={busy}
+            disabled={!canSubmit}
+            onPress={() =>
+              onAdd({
+                source:
+                  mode === "git"
+                    ? { kind: "git", url: url.trim(), ref: ref.trim() || undefined, subpath: subpath.trim() || undefined }
+                    : { kind: "local", path: localPath.trim() },
+                scope: globalScope
+                  ? { kind: "global" }
+                  : { kind: "projects", projectRoots: selectedRoots },
+                overwrite: false,
+              })
+            }
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

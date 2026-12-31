@@ -36,7 +36,7 @@ Requires Paseo >= 0.23.2 and `git` on the daemon host for Git-sourced skills. Af
 
 ## Usage
 
-Open the **Skills** screen from the Command Center ("Open skills manager"). Skills are grouped into a **Global** section and one section per workspace; a skill linked in several places appears in each of them.
+Open the **Skills** screen from the sidebar header row "Skills". Skills are grouped into a **Global** section and one section per workspace; a skill linked in several places appears in each of them.
 
 - **Add skill** opens a form: choose Git repo or local folder, then choose Global and/or specific projects.
 - **Adopt to manage** on an external skill copies it into the plugin store and takes over its links.
@@ -57,8 +57,9 @@ shared/settings.ts     Settings schema with defaults
 server/store.ts        Store, scanner, link management, git operations
 index.server.ts        RPC handlers + auto-update loop
 client/SkillsScreen.tsx  Global skills screen (grouped by scope and workspace)
+client/SkillsSidebarItem.tsx  Sidebar header row that opens the screen
 client/SkillsSettings.tsx
-index.client.tsx       Registrations (screen, command center item, settings screen)
+index.client.tsx       Registrations (screen, sidebar header item, settings screen)
 ```
 
 All mutations are serialized through a queue and operate on a deep-copied registry that is persisted last, with link rollback on failure. Local adds and updates stage into a temporary directory and swap atomically. Skill names are validated as a single safe path segment; the plugin only replaces or removes symlinks that point at its own store.

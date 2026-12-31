@@ -638,6 +638,7 @@ export class SkillsStore {
       }
 
       try {
+      let resolvedSubpath = input.source.kind === "git" ? input.source.subpath : undefined;
       if (input.source.kind === "git" && advancedRepo) {
         // Every registered skill of this clone must survive the fetch (B5);
         // all remaining checks run under clone-restore protection. The new
@@ -645,12 +646,25 @@ export class SkillsStore {
         // excluded from the sibling check (an add may repair a skill whose
         // subpath moved within the repository).
         const repoDir = advancedRepo.repoDir;
-        const skillDir = path.join(repoDir, input.source.subpath ?? "");
+        let skillDir = path.join(repoDir, resolvedSubpath ?? "");
         assertWithin(repoDir, skillDir);
         if (!(await hasSkillMd(skillDir))) {
-          throw new Error(
-            `No SKILL.md found at ${input.source.subpath ? `"${input.source.subpath}" in the clone` : "the repository root"} on ref ${input.source.ref ?? "HEAD"}`,
-          );
+          // A search hit's id is a slug, not necessarily the repo subpath
+          // (mattpocock/skills nests skills under skills/engineering/<slug>).
+          // Fall back to the clone's */<slug>/SKILL.md.
+          const leaf = resolvedSubpath ? path.basename(resolvedSubpath) : null;
+          const fallback = leaf ? await findSkillDirByLeafName(repoDir, leaf) : null;
+          if (fallback) {
+            resolvedSubpath = fallback;
+            skillDir = path.join(repoDir, fallback);
+            warnings.push(
+              `No SKILL.md at ${input.source.subpath ? `"${input.source.subpath}"` : "the repository root"}; using "${fallback}" from the clone instead`,
+            );
+          } else {
+            throw new Error(
+              `No SKILL.md found at ${input.source.subpath ? `"${input.source.subpath}" in the clone` : "the repository root"} on ref ${input.source.ref ?? "HEAD"}`,
+            );
+          }
         }
         const meta = await readSkillMeta(skillDir).catch(() => null);
         const gitName = meta?.name ?? path.basename(skillDir);
@@ -735,7 +749,7 @@ export class SkillsStore {
         const next: Registry = registry;
         const record: ManagedSkillRecord = {
           name,
-          source: input.source,
+          source: input.source.kind === "git" ? { ...input.source, subpath: resolvedSubpath } : input.source,
           scope,
           addedAt: new Date().toISOString(),
           lastUpdatedAt: new Date().toISOString(),
@@ -1418,6 +1432,33 @@ async function hasSkillMd(dir: string): Promise<boolean> {
     .access(path.join(dir, "SKILL.md"))
     .then(() => true)
     .catch(() => false);
+}
+
+/**
+ * Finds a `<leaf>/SKILL.md` directory anywhere in a clone and returns its
+ * path relative to the repo root. Inventories like skills.sh key skills by
+ * slug, but repositories may nest them (e.g. `skills/engineering/<slug>`), so
+ * a search hit's id is not always the real subpath. Returns the shortest
+ * match when several exist, or null when there is none.
+ */
+async function findSkillDirByLeafName(repoDir: string, leaf: string): Promise<string | null> {
+  const matches: string[] = [];
+  async function walk(dir: string, depth: number): Promise<void> {
+    if (depth > 6) return;
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.name === ".git") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === leaf && (await hasSkillMd(full))) matches.push(full);
+        await walk(full, depth + 1);
+      }
+    }
+  }
+  await walk(repoDir, 0);
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => a.length - b.length || a.localeCompare(b));
+  return path.relative(repoDir, matches[0]);
 }
 
 /** Reads `name` and `description` out of a SKILL.md frontmatter block. */

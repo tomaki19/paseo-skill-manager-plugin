@@ -14,7 +14,7 @@ Paseo has no native per-project skill management. Skills reach coding agents thr
 | Feature | How it works |
 | --- | --- |
 | List | One row per skill (keyed by the name in `SKILL.md` frontmatter), with all install locations aggregated and badges for scope, managed/external/bundled state |
-| Add | Browse online skill inventories (skills.sh by default) and install a hit with one click, or enter a Git repository (branch/tag + optional subpath) or a local folder containing a `SKILL.md` manually; installs globally or into selected projects |
+| Add | Browse online skill inventories (skills.sh by default) and install a hit with one click, or enter a Git repository (branch/tag + optional subpath) or a local folder containing a `SKILL.md` manually; installs globally or into selected projects. If the subpath has no `SKILL.md`, the clone is searched for a matching skill directory (e.g. `skills/engineering/<slug>`) |
 | Remove | Managed skills are removed everywhere (links + store copy); external skills are deleted from disk after confirmation; bundled Paseo skills are read-only |
 | Enable / disable | Link/unlink. Project-scoped skills toggle per project; enabling a global skill for one project converts it to project scope (directory-based discovery has no per-project opt-out of global visibility) |
 | Adopt | External skills can be adopted into the managed store with one tap, which unlocks toggle/update/remove for them |

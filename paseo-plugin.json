@@ -1,7 +1,7 @@
 {
   "id": "paseo-skills-manager",
   "name": "Skills manager",
-  "description": "Lists and manages the agent skills visible to each project: add, remove, enable, disable and update skills globally or per project.",
+  "description": "Global skills manager: lists all agent skills grouped by global scope and each workspace, and manages them: add, remove, enable, disable and update skills globally or per workspace.",
   "media": [],
   "requirements": {
     "paseo": ">=0.23.2"

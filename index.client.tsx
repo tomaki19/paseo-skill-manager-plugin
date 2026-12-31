@@ -1,5 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { SkillsPanel } from "./client/SkillsPanel";
+import { SkillsScreen } from "./client/SkillsScreen";
 import { SkillsSettingsScreen } from "./client/SkillsSettings";
 
 export default function contribute(client: PluginClientContext) {
@@ -9,24 +9,23 @@ export default function contribute(client: PluginClientContext) {
     icon: "Sparkles",
     Component: SkillsSettingsScreen,
   });
-  const stopPanel = client.addWorkspacePanel({
+  const stopScreen = client.addScreen({
     id: "skills",
     title: "Skills",
-    icon: "Sparkles",
-    Component: SkillsPanel,
+    Component: SkillsScreen,
   });
   const stopCommand = client.addCommandCenterItem({
     id: "open-skills",
     title: "Open skills manager",
     icon: "Sparkles",
-    context: "workspace",
-    onSelect({ workspaceLayout }) {
-      workspaceLayout.open({ panelId: "skills" });
+    context: "global",
+    onSelect({ openScreen }) {
+      openScreen({ screenId: "skills" });
     },
   });
   return () => {
     stopSettings();
-    stopPanel();
+    stopScreen();
     stopCommand();
   };
 }

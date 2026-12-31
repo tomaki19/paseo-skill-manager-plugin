@@ -1,10 +1,10 @@
 # Skills manager
 
-Lists every agent skill visible to a workspace's project and manages those skills on the daemon host.
+Lists every agent skill — grouped by global scope and by workspace — and manages those skills on the daemon host.
 
 ## What it does
 
-- Lists all skills the project's agents can see: skills in the project's own skills directories, globally installed skills, bundled Paseo skills, and any other skill directory found there. Each row shows its name, description from `SKILL.md`, and scope badges (global, project, managed, external, bundled, disabled).
+- Lists all skills agents can see, grouped into a Global section and one section per workspace: globally installed skills, skills in each workspace's own skills directories, bundled Paseo skills, and any other skill directory found there. Each row shows its name, description from `SKILL.md`, and scope badges (global, project, managed, external, bundled, disabled).
 - Adds skills from a Git repository (with optional branch/tag and subpath) or from a local folder that contains a `SKILL.md`. A skill can be installed globally (all projects) or into selected projects.
 - Removes skills, globally or per project. Bundled Paseo skills are shown but not removable here because the daemon's own sync manages them.
 - Enables and disables skills. Disabling removes the skills-directory link while keeping the skill in the plugin's store, so nothing is deleted. Project-scoped skills can be toggled per project; enabling a globally scoped skill for one project converts it to project scope, because skill directories offer no per-project opt-out of global visibility.

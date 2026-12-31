@@ -1,9 +1,9 @@
-import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsCard, SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { FlatList, Pressable, Text, View } from "react-native";
+import { Pressable, SectionList, Text, View } from "react-native";
 import {
   skillAddRpc,
   skillAdoptRpc,
@@ -14,11 +14,14 @@ import {
   type SkillEntry,
 } from "../shared/contracts";
 
-type PanelProps = PluginWorkspacePanelProps;
+type ScreenProps = PluginScreenProps;
+
+/** The group a row is rendered in: the Global section or one workspace's section. */
+type ScopeContext = { kind: "global" } | { kind: "project"; projectRoot: string };
 
 type BadgeTone = "neutral" | "accent" | "warning";
 
-function Badge({ label, tone = "neutral", theme }: { label: string; tone?: BadgeTone; theme: PanelProps["theme"] }) {
+function Badge({ label, tone = "neutral", theme }: { label: string; tone?: BadgeTone; theme: ScreenProps["theme"] }) {
   const { colors } = theme;
   // accentForeground is only readable on accent; every other badge sits on a surface.
   const textColor = {
@@ -51,7 +54,7 @@ function Btn({
 }: {
   title: string;
   onPress: () => void;
-  theme: PanelProps["theme"];
+  theme: ScreenProps["theme"];
   disabled?: boolean;
   destructive?: boolean;
   busy?: boolean;
@@ -82,8 +85,8 @@ function Btn({
 
 function SkillRow({
   entry,
+  scope,
   theme,
-  currentProjectRoot,
   onToggle,
   onUpdate,
   onRemove,
@@ -91,24 +94,24 @@ function SkillRow({
   busy,
 }: {
   entry: SkillEntry;
-  theme: PanelProps["theme"];
-  currentProjectRoot: string | null;
-  onToggle: (entry: SkillEntry, enabled: boolean) => void;
+  scope: ScopeContext;
+  theme: ScreenProps["theme"];
+  onToggle: (entry: SkillEntry, enabled: boolean, scope: ScopeContext) => void;
   onUpdate: (name: string) => void;
   onRemove: (entry: SkillEntry) => void;
   onAdopt: (entry: SkillEntry) => void;
   busy: boolean;
 }) {
   const globalLocation = entry.locations.find((location) => location.kind === "global");
-  const projectLocation = currentProjectRoot
-    ? entry.locations.find((location) => location.kind === "project" && location.projectRoot === currentProjectRoot)
-    : undefined;
-  const visibleInCurrent = currentProjectRoot ? Boolean(globalLocation || projectLocation) : entry.locations.length > 0;
+  const projectLocation =
+    scope.kind === "project"
+      ? entry.locations.find((location) => location.kind === "project" && location.projectRoot === scope.projectRoot)
+      : undefined;
 
   let toggleLabel = "Enable";
   let toggleTo = true;
   if (entry.managed) {
-    if (entry.scopeKind === "projects" && currentProjectRoot) {
+    if (entry.scopeKind === "projects" && scope.kind === "project") {
       toggleTo = !projectLocation;
       toggleLabel = projectLocation ? "Disable here" : "Enable here";
     } else {
@@ -138,8 +141,10 @@ function SkillRow({
             <Badge label="external" theme={theme} />
           )}
           {globalLocation ? <Badge label="global" theme={theme} /> : null}
-          {projectLocation ? <Badge label="project" theme={theme} /> : null}
-          {entry.managed && !visibleInCurrent ? <Badge label="disabled" theme={theme} /> : null}
+          {scope.kind === "global" && !globalLocation && entry.locations.length > 0 ? (
+            <Badge label="project" theme={theme} />
+          ) : null}
+          {entry.managed && entry.locations.length === 0 ? <Badge label="disabled" theme={theme} /> : null}
           {entry.updateState === "available" ? <Badge label="update available" tone="warning" theme={theme} /> : null}
         </View>
       </View>
@@ -151,7 +156,7 @@ function SkillRow({
       <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
         {entry.managed ? (
           <>
-            <Btn title={toggleLabel} onPress={() => onToggle(entry, toggleTo)} theme={theme} disabled={busy} />
+            <Btn title={toggleLabel} onPress={() => onToggle(entry, toggleTo, scope)} theme={theme} disabled={busy} />
             {entry.source.kind === "git" || entry.source.kind === "local" ? (
               <Btn title="Update" onPress={() => onUpdate(entry.name)} theme={theme} disabled={busy} />
             ) : null}
@@ -180,13 +185,11 @@ function SkillRow({
 function AddSkillForm({
   theme,
   projects,
-  currentProjectRoot,
   onAdd,
   busy,
 }: {
-  theme: PanelProps["theme"];
+  theme: ScreenProps["theme"];
   projects: Array<{ id: string; displayName: string; rootPath: string }>;
-  currentProjectRoot: string | null;
   onAdd: (input: {
     source: { kind: "git"; url: string; ref?: string; subpath?: string } | { kind: "local"; path: string };
     scope: { kind: "global" } | { kind: "projects"; projectRoots: string[] };
@@ -200,7 +203,7 @@ function AddSkillForm({
   const [subpath, setSubpath] = useState("");
   const [localPath, setLocalPath] = useState("");
   const [globalScope, setGlobalScope] = useState(false);
-  const [selectedRoots, setSelectedRoots] = useState<string[]>(currentProjectRoot ? [currentProjectRoot] : []);
+  const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
 
   const canSubmit =
     !busy &&
@@ -367,7 +370,14 @@ function AddSkillForm({
   );
 }
 
-export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
+interface SkillSection {
+  key: string;
+  title: string;
+  scope: ScopeContext;
+  data: SkillEntry[];
+}
+
+export function SkillsScreen({ theme }: ScreenProps) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [showAdd, setShowAdd] = useState(false);
@@ -385,17 +395,9 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
   const updateSkills = useRpc(skillUpdateRpc);
 
   const query = useQuery({
-    queryKey: ["skills", workspaceId],
-    queryFn: () => listSkills({ workspaceId }),
+    queryKey: ["skills"],
+    queryFn: () => listSkills({}),
   });
-
-  const projectLabel = useMemo(() => {
-    const root = query.data?.currentProjectRoot ?? null;
-    const project = query.data?.projects.find((entry) => entry.rootPath === root);
-    return project?.displayName ?? null;
-  }, [query.data]);
-
-  void tab;
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["skills"] });
 
@@ -466,26 +468,45 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
     toggleMutation.isPending ||
     updateMutation.isPending;
 
-  const currentRoot = query.data?.currentProjectRoot ?? null;
-
-  const sections = useMemo(() => {
+  // Group every skill by scope: one Global section, then one section per
+  // workspace. A skill linked in several places appears in each of them.
+  const sections = useMemo<SkillSection[]>(() => {
     const entries = query.data?.entries ?? [];
-    const here = entries.filter(
-      (entry) =>
-        entry.locations.some((location) => location.kind === "global") ||
-        (currentRoot !== null &&
-          entry.locations.some((location) => location.kind === "project" && location.projectRoot === currentRoot)) ||
-        (!entry.managed && entry.locations.length === 0),
-    );
-    const elsewhere = entries.filter((entry) => !here.includes(entry));
-    return { here, elsewhere };
-  }, [query.data, currentRoot]);
+    const projects = query.data?.projects ?? [];
+    const unlocated = (entry: SkillEntry) => entry.locations.length === 0;
+    const result: SkillSection[] = [
+      {
+        key: "global",
+        title: "Global",
+        scope: { kind: "global" },
+        data: entries.filter(
+          (entry) =>
+            entry.locations.some((location) => location.kind === "global") ||
+            (unlocated(entry) && (entry.scopeKind !== "projects" || !entry.managed)),
+        ),
+      },
+    ];
+    for (const project of projects) {
+      result.push({
+        key: project.rootPath,
+        title: project.displayName,
+        scope: { kind: "project", projectRoot: project.rootPath },
+        data: entries.filter(
+          (entry) =>
+            entry.locations.some(
+              (location) => location.kind === "project" && location.projectRoot === project.rootPath,
+            ) || (unlocated(entry) && entry.scopeKind === "projects"),
+        ),
+      });
+    }
+    return result;
+  }, [query.data]);
 
-  const onToggle = (entry: SkillEntry, enabled: boolean) => {
+  const onToggle = (entry: SkillEntry, enabled: boolean, scope: ScopeContext) => {
     toggleMutation.mutate({
       name: entry.name,
       enabled,
-      projectRoot: entry.scopeKind === "projects" ? (currentRoot ?? undefined) : undefined,
+      projectRoot: entry.scopeKind === "projects" && scope.kind === "project" ? scope.projectRoot : undefined,
       locationDirs: entry.locations.map((location) => location.dir),
     });
   };
@@ -508,7 +529,7 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
         }}
       >
         <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 20 }} numberOfLines={1}>
-          Skills{projectLabel ? ` · ${projectLabel}` : ""}
+          Skills
         </Text>
         <View style={{ flexDirection: "row" }}>
           <Btn
@@ -528,7 +549,6 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
         <AddSkillForm
           theme={theme}
           projects={query.data?.projects ?? []}
-          currentProjectRoot={currentRoot}
           onAdd={(input) => addMutation.mutate(input)}
           busy={addMutation.isPending}
         />
@@ -552,16 +572,41 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
           Failed to list skills: {(query.error as Error).message}
         </Text>
       ) : (
-        <FlatList
+        <SectionList
           style={{ flex: 1 }}
           contentContainerStyle={{ paddingBottom: 24 }}
-          data={[...(sections.here ?? []), ...(sections.elsewhere ?? [])]}
+          sections={sections}
           keyExtractor={(entry) => entry.path}
-          renderItem={({ item }) => (
+          renderSectionHeader={({ section }) => (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "baseline",
+                paddingHorizontal: 12,
+                paddingTop: 14,
+                paddingBottom: 4,
+                backgroundColor: theme.colors.surface0,
+              }}
+            >
+              <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>
+                {section.title}
+              </Text>
+              <Text
+                style={{
+                  color: theme.colors.foregroundMuted,
+                  fontSize: theme.fontSize?.sm ?? 12,
+                  marginLeft: 8,
+                }}
+              >
+                {section.data.length} skill{section.data.length === 1 ? "" : "s"}
+              </Text>
+            </View>
+          )}
+          renderItem={({ item, section }) => (
             <SkillRow
               entry={item}
+              scope={section.scope}
               theme={theme}
-              currentProjectRoot={currentRoot}
               onToggle={onToggle}
               onUpdate={(name) => updateMutation.mutate({ names: [name] })}
               onRemove={(entry) => setConfirmRemove(entry)}
@@ -582,10 +627,10 @@ export function SkillsPanel({ theme, layout, workspaceId, tab }: PanelProps) {
                 padding: 12,
               }}
             >
-              Global skills are visible to every project. A skill installed per project appears only in the projects
-              you selected. External skills must be adopted once (copy into the plugin's store) before they can be
-              toggled or updated; removing an external skill deletes its directory. Bundled Paseo skills are managed
-              by Paseo itself. Auto-update runs from Settings {"->"} Plugins {"->"} Skills manager.
+              Global skills are visible to every workspace. A skill installed per workspace appears only in the
+              workspaces you selected. External skills must be adopted once (copy into the plugin's store) before they
+              can be toggled or updated; removing an external skill deletes its directory. Bundled Paseo skills are
+              managed by Paseo itself. Auto-update runs from Settings {"->"} Plugins {"->"} Skills manager.
             </Text>
           }
         />

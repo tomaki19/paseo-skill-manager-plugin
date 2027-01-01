@@ -205,14 +205,19 @@ export function Switch({
   );
 }
 
-export function Tag({ label, tone = "neutral", theme }: { label: string; tone?: "neutral" | "warning"; theme: Theme }) {
+export function Tag({ label, tone = "neutral", theme }: { label: string; tone?: "neutral" | "success" | "warning"; theme: Theme }) {
+  const color = {
+    neutral: theme.colors.foregroundMuted,
+    success: theme.colors.statusSuccess,
+    warning: theme.colors.statusWarning,
+  }[tone];
   return (
     <View
       style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.colors.surface2, flexShrink: 0 }}
     >
       <Text
         style={{
-          color: tone === "warning" ? theme.colors.statusWarning : theme.colors.foregroundMuted,
+          color,
           fontSize: theme.fontSize?.sm ?? 12,
         }}
       >

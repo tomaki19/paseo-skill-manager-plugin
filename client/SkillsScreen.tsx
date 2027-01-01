@@ -470,6 +470,7 @@ function SkillsManager({ theme, layout }: PluginScreenProps) {
             theme={theme}
             compact={compact}
             projects={query.data?.projects ?? []}
+            installed={entries}
             onAdd={(input) => addMutation.mutate(input)}
             onCancel={closeAdd}
             busy={addMutation.isPending}

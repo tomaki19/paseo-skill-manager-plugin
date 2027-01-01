@@ -39,7 +39,7 @@ Requires Paseo >= 0.23.2 and `git` on the daemon host for Git-sourced skills. Af
 Open the **Skills** screen from the sidebar header row "Skills". Skills are grouped into a **Global** section and one section per workspace; a skill linked in several places appears in each of them.
 
 - The toolbar on the right holds **Update all** and **Add skill**. Each row keeps its actions on the right: update, remove, and a switch that turns the skill on or off. External skills show **Adopt** instead of the switch.
-- **Add skill** opens a dialog with three modes: **Browse** lists the 50 most installed skills, searches the online inventories configured in Settings, and a "Use" button turns a hit into a Git install; **Git repo** and **Local folder** take a manual source. Then choose Global and/or specific projects.
+- **Add skill** opens a dialog with three modes: **Browse** lists the 50 most installed skills, searches the online inventories configured in Settings, and a "Use" button turns a hit into a Git install; **Git repo** and **Local folder** take a manual source. Hits you already have are tagged **Installed** (same repository) or **Same name installed** (another or unknown source), and the form says where. Then choose Global and/or specific projects.
 - **Adopt** on an external skill copies it into the plugin store and takes over its links.
 - **Remove** asks for confirmation and shows the exact path that will be deleted. For a symlinked skill only the link is removed — the real folder it points to survives.
 - **Update all** refreshes every managed skill.
@@ -61,6 +61,7 @@ server/inventories.ts  Online inventory search and popular list (skills.sh-compa
 index.server.ts        RPC handlers + auto-update loop
 client/SkillsScreen.tsx  Global skills screen (grouped by scope and workspace)
 client/AddSkillForm.tsx  Body of the Add skill dialog
+client/installed.ts      Matches a skill being added against the installed ones
 client/controls.tsx      Shared buttons, switch, tags and input styling
 client/SkillsSidebarItem.tsx  Sidebar header row that opens the screen
 client/SkillsSettings.tsx

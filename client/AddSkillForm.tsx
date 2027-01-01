@@ -1,10 +1,17 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { ScrollView, SettingsCard, SettingsSwitch, TextInput } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, SettingsCard, SettingsSwitch, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
-import { skillPopularRpc, skillSearchRpc, type ProjectSummary, type SkillSearchResult } from "../shared/contracts";
-import { Actions, Button, inputStyle, SegmentedControl, type Theme } from "./controls";
+import {
+  skillPopularRpc,
+  skillSearchRpc,
+  type ProjectSummary,
+  type SkillEntry,
+  type SkillSearchResult,
+} from "../shared/contracts";
+import { Actions, Button, inputStyle, SegmentedControl, Tag, type Theme } from "./controls";
+import { describeInstalled, findInstalled, gitCandidate, isInstalledIn, lastSegment } from "./installed";
 
 export interface AddSkillInput {
   source: { kind: "git"; url: string; ref?: string; subpath?: string } | { kind: "local"; path: string };
@@ -31,49 +38,58 @@ function Field({ label, theme, children }: { label: string; theme: Theme; childr
 
 function ResultList({
   results,
+  installed,
   theme,
   compact,
   onUse,
 }: {
   results: SkillSearchResult[];
+  installed: SkillEntry[];
   theme: Theme;
   compact: boolean;
   onUse: (result: SkillSearchResult) => void;
 }) {
   const { colors } = theme;
-  return results.map((result, index) => (
-    <View
-      key={`${result.inventory}:${result.source}:${result.subpath ?? ""}:${result.name}`}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 12,
-        paddingVertical: 10,
-        borderTopWidth: index === 0 ? 0 : 1,
-        borderTopColor: colors.border,
-      }}
-    >
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text
-          numberOfLines={1}
-          style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}
-        >
-          {result.name}
-        </Text>
-        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
-          {result.source}
-          {result.installs !== null ? ` · ${result.installs.toLocaleString()} installs` : ""}
-        </Text>
+  return results.map((result, index) => {
+    const match = findInstalled(installed, result);
+    return (
+      <View
+        key={`${result.inventory}:${result.source}:${result.subpath ?? ""}:${result.name}`}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 12,
+          paddingVertical: 10,
+          borderTopWidth: index === 0 ? 0 : 1,
+          borderTopColor: colors.border,
+        }}
+      >
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text
+              numberOfLines={1}
+              style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600", flexShrink: 1 }}
+            >
+              {result.name}
+            </Text>
+            {match?.kind === "same" ? <Tag label="Installed" tone="success" theme={theme} /> : null}
+            {match?.kind === "name" ? <Tag label="Same name installed" theme={theme} /> : null}
+          </View>
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+            {result.source}
+            {result.installs !== null ? ` · ${result.installs.toLocaleString()} installs` : ""}
+          </Text>
+        </View>
+        <Button
+          title="Use"
+          accessibilityLabel={`Use ${result.name} from ${result.source}`}
+          theme={theme}
+          compact={compact}
+          onPress={() => onUse(result)}
+        />
       </View>
-      <Button
-        title="Use"
-        accessibilityLabel={`Use ${result.name} from ${result.source}`}
-        theme={theme}
-        compact={compact}
-        onPress={() => onUse(result)}
-      />
-    </View>
-  ));
+    );
+  });
 }
 
 /** Body of the Add skill modal: a scrolling form above a fixed action footer. */
@@ -81,6 +97,7 @@ export function AddSkillForm({
   theme,
   compact,
   projects,
+  installed,
   onAdd,
   onCancel,
   busy,
@@ -90,6 +107,8 @@ export function AddSkillForm({
   theme: Theme;
   compact: boolean;
   projects: ProjectSummary[];
+  /** Every skill found on this host, to point out ones that are already there. */
+  installed: SkillEntry[];
   onAdd: (input: AddSkillInput) => void;
   onCancel: () => void;
   busy: boolean;
@@ -131,6 +150,10 @@ export function AddSkillForm({
 
   const canSubmit =
     (mode === "git" ? url.trim().length > 0 : localPath.trim().length > 0) && (globalScope || selectedRoots.length > 0);
+
+  const candidate =
+    mode === "git" ? gitCandidate(url, subpath) : mode === "local" ? { name: lastSegment(localPath.trim()) } : null;
+  const match = candidate?.name ? findInstalled(installed, candidate) : null;
 
   const pickResult = (result: SkillSearchResult) => {
     setMode("git");
@@ -214,7 +237,7 @@ export function AddSkillForm({
                 </View>
               ) : null}
               <View>
-                <ResultList results={popular.data?.results ?? []} theme={theme} compact={compact} onUse={pickResult} />
+                <ResultList results={popular.data?.results ?? []} installed={installed} theme={theme} compact={compact} onUse={pickResult} />
               </View>
             </View>
           ) : (
@@ -227,7 +250,7 @@ export function AddSkillForm({
                 <Text style={{ color: colors.statusWarning, fontSize: small }}>{search.data.warnings.join("; ")}</Text>
               ) : null}
               {search.data?.results.length === 0 ? <Text style={muted}>No skills found. Try another search.</Text> : null}
-              <ResultList results={search.data?.results ?? []} theme={theme} compact={compact} onUse={pickResult} />
+              <ResultList results={search.data?.results ?? []} installed={installed} theme={theme} compact={compact} onUse={pickResult} />
             </View>
           )
         ) : (
@@ -279,6 +302,23 @@ export function AddSkillForm({
                 />
               </Field>
             )}
+            {match ? (
+              <View
+                accessibilityLiveRegion="polite"
+                style={{
+                  flexDirection: "row",
+                  gap: 8,
+                  padding: 12,
+                  borderRadius: 8,
+                  backgroundColor: colors.surface2,
+                }}
+              >
+                <Icon name="Info" size={16} color={colors.foregroundMuted} />
+                <Text style={{ flex: 1, color: colors.foreground, fontSize: small }}>
+                  {describeInstalled(match, projects)}
+                </Text>
+              </View>
+            ) : null}
             <View style={{ gap: 8 }}>
               <Text style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}>
                 Install to
@@ -286,7 +326,7 @@ export function AddSkillForm({
               <SettingsCard>
                 <SettingsSwitch
                   label="Global"
-                  hint="Visible to every workspace."
+                  hint={`Visible to every workspace.${isInstalledIn(match, null) ? " Already installed here." : ""}`}
                   value={globalScope}
                   onValueChange={setGlobalScope}
                 />
@@ -294,6 +334,7 @@ export function AddSkillForm({
                   <SettingsSwitch
                     key={project.id}
                     label={project.displayName}
+                    hint={isInstalledIn(match, project.rootPath) ? "Already installed here." : undefined}
                     value={globalScope || selectedRoots.includes(project.rootPath)}
                     disabled={globalScope}
                     onValueChange={(value) =>

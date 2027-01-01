@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS, skillsSettingsDefinition, type SkillsSettings } from 
 import {
   skillAddRpc,
   skillAdoptRpc,
+  skillPopularRpc,
   skillRemoveRpc,
   skillsListRpc,
   skillSearchRpc,
@@ -13,7 +14,7 @@ import {
   skillUpdateRpc,
   type SkillUpdateResult,
 } from "./shared/contracts";
-import { searchInventories } from "./server/inventories";
+import { popularSkills, searchInventories } from "./server/inventories";
 
 async function readSettingsOrDefault(
   settings: ReturnType<PluginServerContext["registerSettings"]>,
@@ -115,6 +116,11 @@ export default function contribute(server: PluginServerContext) {
     await refreshTargets();
     const inventories = input.inventories ?? currentTargets.inventories;
     return searchInventories(input.query, inventories);
+  });
+
+  server.handle(skillPopularRpc, async () => {
+    await refreshTargets();
+    return popularSkills(currentTargets.inventories);
   });
 
   server.handle(skillAddRpc, async (input) => {

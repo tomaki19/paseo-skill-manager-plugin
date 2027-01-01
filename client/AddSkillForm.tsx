@@ -1,9 +1,9 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsCard, SettingsSwitch, TextInput } from "@getpaseo/plugin/client/ui";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
-import { skillSearchRpc, type ProjectSummary, type SkillSearchResult } from "../shared/contracts";
+import { skillPopularRpc, skillSearchRpc, type ProjectSummary, type SkillSearchResult } from "../shared/contracts";
 import { Actions, Button, inputStyle, SegmentedControl, type Theme } from "./controls";
 
 export interface AddSkillInput {
@@ -27,6 +27,53 @@ function Field({ label, theme, children }: { label: string; theme: Theme; childr
       {children}
     </View>
   );
+}
+
+function ResultList({
+  results,
+  theme,
+  compact,
+  onUse,
+}: {
+  results: SkillSearchResult[];
+  theme: Theme;
+  compact: boolean;
+  onUse: (result: SkillSearchResult) => void;
+}) {
+  const { colors } = theme;
+  return results.map((result, index) => (
+    <View
+      key={`${result.inventory}:${result.source}:${result.subpath ?? ""}:${result.name}`}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        paddingVertical: 10,
+        borderTopWidth: index === 0 ? 0 : 1,
+        borderTopColor: colors.border,
+      }}
+    >
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text
+          numberOfLines={1}
+          style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}
+        >
+          {result.name}
+        </Text>
+        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+          {result.source}
+          {result.installs !== null ? ` · ${result.installs.toLocaleString()} installs` : ""}
+        </Text>
+      </View>
+      <Button
+        title="Use"
+        accessibilityLabel={`Use ${result.name} from ${result.source}`}
+        theme={theme}
+        compact={compact}
+        onPress={() => onUse(result)}
+      />
+    </View>
+  ));
 }
 
 /** Body of the Add skill modal: a scrolling form above a fixed action footer. */
@@ -61,6 +108,13 @@ export function AddSkillForm({
 
   const searchSkills = useRpc(skillSearchRpc);
   const search = useMutation({ mutationFn: (text: string) => searchSkills({ query: text }) });
+  const listPopular = useRpc(skillPopularRpc);
+  const popular = useQuery({
+    queryKey: ["skills-popular"],
+    queryFn: () => listPopular({}),
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
   const runSearch = () => {
     if (query.trim().length > 0 && !search.isPending) search.mutate(query.trim());
   };
@@ -108,7 +162,11 @@ export function AddSkillForm({
               accessibilityLabel="Search online skills"
               placeholder="Search online skills"
               value={query}
-              onChangeText={setQuery}
+              onChangeText={(text) => {
+                setQuery(text);
+                // Clearing the box brings the popular list back.
+                if (text.trim().length === 0) search.reset();
+              }}
               onSubmitEditing={runSearch}
               returnKeyType="search"
               style={{ ...field, flex: 1, minWidth: 0 }}
@@ -132,49 +190,46 @@ export function AddSkillForm({
         keyboardShouldPersistTaps="handled"
       >
         {mode === "browse" ? (
-          <View>
-            {search.isError ? (
-              <Text style={{ color: colors.statusDanger, fontSize: small }}>Search failed: {search.error.message}</Text>
-            ) : null}
-            {search.data?.warnings.length ? (
-              <Text style={{ color: colors.statusWarning, fontSize: small }}>{search.data.warnings.join("; ")}</Text>
-            ) : null}
-            {search.isIdle ? <Text style={muted}>Search by name or topic, then press Use to choose where to install it.</Text> : null}
-            {search.data?.results.length === 0 ? <Text style={muted}>No skills found. Try another search.</Text> : null}
-            {search.data?.results.map((result, index) => (
-              <View
-                key={`${result.inventory}:${result.source}:${result.subpath ?? ""}:${result.name}`}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 12,
-                  paddingVertical: 10,
-                  borderTopWidth: index === 0 ? 0 : 1,
-                  borderTopColor: colors.border,
-                }}
+          search.isIdle ? (
+            <View style={{ gap: 4 }}>
+              <Text
+                accessibilityRole="header"
+                style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}
               >
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text
-                    numberOfLines={1}
-                    style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}
-                  >
-                    {result.name}
+                Popular
+              </Text>
+              {popular.isPending ? <Text style={muted}>Loading popular skills…</Text> : null}
+              {popular.isError || popular.data?.results.length === 0 ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                  <Text style={{ ...muted, flex: 1 }}>
+                    The popular list is not available right now. You can still search.
                   </Text>
-                  <Text numberOfLines={1} style={muted}>
-                    {result.source}
-                    {result.installs !== null ? ` · ${result.installs.toLocaleString()} installs` : ""}
-                  </Text>
+                  <Button
+                    title="Try again"
+                    theme={theme}
+                    compact={compact}
+                    busy={popular.isFetching}
+                    onPress={() => void popular.refetch()}
+                  />
                 </View>
-                <Button
-                  title="Use"
-                  accessibilityLabel={`Use ${result.name} from ${result.source}`}
-                  theme={theme}
-                  compact={compact}
-                  onPress={() => pickResult(result)}
-                />
+              ) : null}
+              <View>
+                <ResultList results={popular.data?.results ?? []} theme={theme} compact={compact} onUse={pickResult} />
               </View>
-            ))}
-          </View>
+            </View>
+          ) : (
+            <View>
+              {search.isPending ? <Text style={muted}>Searching…</Text> : null}
+              {search.isError ? (
+                <Text style={{ color: colors.statusDanger, fontSize: small }}>Search failed: {search.error.message}</Text>
+              ) : null}
+              {search.data?.warnings.length ? (
+                <Text style={{ color: colors.statusWarning, fontSize: small }}>{search.data.warnings.join("; ")}</Text>
+              ) : null}
+              {search.data?.results.length === 0 ? <Text style={muted}>No skills found. Try another search.</Text> : null}
+              <ResultList results={search.data?.results ?? []} theme={theme} compact={compact} onUse={pickResult} />
+            </View>
+          )
         ) : (
           <>
             {mode === "git" ? (

@@ -224,3 +224,14 @@ export const skillSearchRpc = defineRpc({
     warnings: z.array(z.string()),
   }),
 });
+
+/** The most installed skills across the configured inventories. */
+export const skillPopularRpc = defineRpc({
+  name: "skills.popular",
+  permissions: ["workspace.read"],
+  input: z.object({}),
+  output: z.object({
+    results: z.array(skillSearchResultSchema),
+    warnings: z.array(z.string()),
+  }),
+});

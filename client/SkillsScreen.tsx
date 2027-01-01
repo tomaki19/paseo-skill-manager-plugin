@@ -1,466 +1,166 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { ScrollView, SettingsCard, SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Loading, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Pressable, SectionList, Text, View } from "react-native";
+import { SectionList, Text, View } from "react-native";
 import {
   skillAddRpc,
   skillAdoptRpc,
   skillRemoveRpc,
   skillsListRpc,
-  skillSearchRpc,
   skillSetEnabledRpc,
   skillUpdateRpc,
   type SkillEntry,
-  type SkillSearchResult,
 } from "../shared/contracts";
-
-type ScreenProps = PluginScreenProps;
+import { AddSkillForm, type AddSkillInput } from "./AddSkillForm";
+import { Actions, Button, ReducedMotionProvider, Switch, Tag, type Theme } from "./controls";
 
 /** The group a row is rendered in: the Global section or one workspace's section. */
 type ScopeContext = { kind: "global" } | { kind: "project"; projectRoot: string };
 
-type BadgeTone = "neutral" | "accent" | "warning";
+/** The one row action in flight, so only that row shows progress. */
+type PendingAction =
+  | { kind: "toggle"; rowKey: string; enabled: boolean }
+  | { kind: "update" | "adopt"; rowKey: string };
 
-function Badge({ label, tone = "neutral", theme }: { label: string; tone?: BadgeTone; theme: ScreenProps["theme"] }) {
-  const { colors } = theme;
-  // accentForeground is only readable on accent; every other badge sits on a surface.
-  const textColor = {
-    neutral: colors.foreground,
-    accent: colors.accentForeground,
-    warning: colors.statusWarning,
-  }[tone];
-  return (
-    <View
-      style={{
-        paddingHorizontal: 6,
-        paddingVertical: 1,
-        borderRadius: 4,
-        backgroundColor: tone === "accent" ? colors.accent : colors.surface2,
-        marginRight: 4,
-      }}
-    >
-      <Text style={{ color: textColor, fontSize: theme.fontSize?.sm ?? 11 }}>{label}</Text>
-    </View>
-  );
-}
+const CONTENT_WIDTH = 880;
 
-function Btn({
-  title,
-  onPress,
-  theme,
-  disabled,
-  destructive,
-  busy,
-}: {
-  title: string;
-  onPress: () => void;
-  theme: ScreenProps["theme"];
-  disabled?: boolean;
-  destructive?: boolean;
-  busy?: boolean;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      disabled={disabled || busy}
-      onPress={onPress}
-      style={{
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-        borderRadius: 6,
-        borderWidth: 1,
-        borderColor: disabled ? theme.colors.border : destructive ? theme.colors.statusDanger : theme.colors.border,
-        opacity: disabled ? 0.4 : 1,
-        marginRight: 6,
-        marginTop: 4,
-      }}
-    >
-      <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-        {busy ? "..." : title}
-      </Text>
-    </Pressable>
-  );
+function isEnabledIn(entry: SkillEntry, scope: ScopeContext): boolean {
+  if (entry.scopeKind === "projects" && scope.kind === "project") {
+    return entry.locations.some(
+      (location) => location.kind === "project" && location.projectRoot === scope.projectRoot,
+    );
+  }
+  return entry.locations.some((location) => location.kind === "global");
 }
 
 function SkillRow({
   entry,
   scope,
   theme,
+  compact,
+  first,
+  last,
+  pending,
+  blocked,
   onToggle,
   onUpdate,
   onRemove,
   onAdopt,
-  busy,
 }: {
   entry: SkillEntry;
   scope: ScopeContext;
-  theme: ScreenProps["theme"];
-  onToggle: (entry: SkillEntry, enabled: boolean, scope: ScopeContext) => void;
-  onUpdate: (name: string) => void;
-  onRemove: (entry: SkillEntry) => void;
-  onAdopt: (entry: SkillEntry) => void;
-  busy: boolean;
+  theme: Theme;
+  compact: boolean;
+  first: boolean;
+  last: boolean;
+  /** This row's own action in flight. */
+  pending: PendingAction | null;
+  blocked: boolean;
+  onToggle: (enabled: boolean) => void;
+  onUpdate: () => void;
+  onRemove: () => void;
+  onAdopt: () => void;
 }) {
-  const globalLocation = entry.locations.find((location) => location.kind === "global");
-  const projectLocation =
-    scope.kind === "project"
-      ? entry.locations.find((location) => location.kind === "project" && location.projectRoot === scope.projectRoot)
-      : undefined;
-
-  let toggleLabel = "Enable";
-  let toggleTo = true;
-  if (entry.managed) {
-    if (entry.scopeKind === "projects" && scope.kind === "project") {
-      toggleTo = !projectLocation;
-      toggleLabel = projectLocation ? "Disable here" : "Enable here";
-    } else {
-      toggleTo = !globalLocation;
-      toggleLabel = globalLocation ? "Disable" : "Enable";
-    }
-  }
+  const { colors } = theme;
+  const common = { theme, compact, blocked } as const;
+  const isGlobal = entry.locations.some((location) => location.kind === "global");
+  const canUpdate = entry.managed && (entry.source.kind === "git" || entry.source.kind === "local");
+  const updateAvailable = entry.updateState === "available";
 
   return (
     <View
       style={{
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: compact ? 8 : 16,
+        paddingVertical: 10,
+        paddingLeft: 16,
+        paddingRight: 12,
+        backgroundColor: colors.surface1,
+        borderColor: colors.border,
+        borderWidth: 1,
+        borderTopWidth: first ? 1 : 0,
+        borderTopLeftRadius: first ? 8 : 0,
+        borderTopRightRadius: first ? 8 : 0,
+        borderBottomLeftRadius: last ? 8 : 0,
+        borderBottomRightRadius: last ? 8 : 0,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}>
-          {entry.name}
-        </Text>
-        <View style={{ flexDirection: "row", marginLeft: 8, alignItems: "center" }}>
-          {entry.bundled ? <Badge label="bundled" theme={theme} /> : null}
-          {entry.managed ? (
-            <Badge label="managed" tone="accent" theme={theme} />
-          ) : (
-            <Badge label="external" theme={theme} />
-          )}
-          {globalLocation ? <Badge label="global" theme={theme} /> : null}
-          {scope.kind === "global" && !globalLocation && entry.locations.length > 0 ? (
-            <Badge label="project" theme={theme} />
-          ) : null}
-          {entry.managed && entry.locations.length === 0 ? <Badge label="disabled" theme={theme} /> : null}
-          {entry.updateState === "available" ? <Badge label="update available" tone="warning" theme={theme} /> : null}
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 8, rowGap: 2 }}>
+          <Text
+            numberOfLines={1}
+            style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600", flexShrink: 1 }}
+          >
+            {entry.name}
+          </Text>
+          {!entry.managed && !entry.bundled ? <Tag label="External" theme={theme} /> : null}
+          {scope.kind === "project" && isGlobal ? <Tag label="Also global" theme={theme} /> : null}
+          {updateAvailable ? <Tag label="Update available" tone="warning" theme={theme} /> : null}
         </View>
+        {entry.description ? (
+          <Text
+            numberOfLines={compact ? 1 : 2}
+            style={{ color: colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}
+          >
+            {entry.description}
+          </Text>
+        ) : null}
       </View>
-      {entry.description ? (
-        <Text numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12, marginTop: 2 }}>
-          {entry.description}
-        </Text>
-      ) : null}
-      <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
-        {entry.managed ? (
+
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+        {entry.source.kind === "bundled" ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: compact ? 40 : 32 }}>
+            <Icon name="Lock" size={14} color={colors.foregroundMuted} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+              {compact ? "Paseo" : "Managed by Paseo"}
+            </Text>
+          </View>
+        ) : (
           <>
-            <Btn title={toggleLabel} onPress={() => onToggle(entry, toggleTo, scope)} theme={theme} disabled={busy} />
-            {entry.source.kind === "git" || entry.source.kind === "local" ? (
-              <Btn title="Update" onPress={() => onUpdate(entry.name)} theme={theme} disabled={busy} />
+            {canUpdate ? (
+              <Button
+                {...common}
+                title="Update"
+                accessibilityLabel={`Update ${entry.name}`}
+                icon="RefreshCw"
+                iconOnly={!updateAvailable || compact}
+                variant={updateAvailable ? "secondary" : "ghost"}
+                busy={pending?.kind === "update"}
+                onPress={onUpdate}
+              />
+            ) : null}
+            <Button
+              {...common}
+              title="Remove"
+              accessibilityLabel={`Remove ${entry.name}`}
+              icon="Trash2"
+              iconOnly
+              variant="ghost"
+              onPress={onRemove}
+            />
+            {!entry.managed && entry.source.kind === "external" ? (
+              <Button
+                {...common}
+                title="Adopt"
+                accessibilityLabel={`Adopt ${entry.name} to manage it here`}
+                busy={pending?.kind === "adopt"}
+                onPress={onAdopt}
+              />
+            ) : null}
+            {entry.managed ? (
+              <Switch
+                {...common}
+                label={scope.kind === "project" ? `${entry.name} enabled in this workspace` : `${entry.name} enabled`}
+                value={pending?.kind === "toggle" ? pending.enabled : isEnabledIn(entry, scope)}
+                onValueChange={onToggle}
+              />
             ) : null}
           </>
-        ) : entry.source.kind === "external" ? (
-          <Btn
-            title="Adopt to manage"
-            onPress={() => onAdopt(entry)}
-            theme={theme}
-            disabled={busy}
-          />
-        ) : null}
-        {entry.source.kind !== "bundled" ? (
-          <Btn title="Remove" onPress={() => onRemove(entry)} theme={theme} destructive disabled={busy} />
-        ) : null}
+        )}
       </View>
-      {entry.source.kind === "bundled" ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 11, marginTop: 2 }}>
-          Bundled Paseo skill: installed and updated by Paseo itself. Paseo's own skill settings control it.
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
-function AddSkillForm({
-  theme,
-  projects,
-  onAdd,
-  busy,
-}: {
-  theme: ScreenProps["theme"];
-  projects: Array<{ id: string; displayName: string; rootPath: string }>;
-  onAdd: (input: {
-    source: { kind: "git"; url: string; ref?: string; subpath?: string } | { kind: "local"; path: string };
-    scope: { kind: "global" } | { kind: "projects"; projectRoots: string[] };
-    overwrite: boolean;
-  }) => void;
-  busy: boolean;
-}) {
-  const [mode, setMode] = useState<"browse" | "git" | "local">("browse");
-  const [url, setUrl] = useState("");
-  const [ref, setRef] = useState("");
-  const [subpath, setSubpath] = useState("");
-  const [localPath, setLocalPath] = useState("");
-  const [globalScope, setGlobalScope] = useState(false);
-  const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
-  const [query, setQuery] = useState("");
-
-  const searchSkills = useRpc(skillSearchRpc);
-  const searchMutation = useMutation({
-    mutationFn: (text: string) => searchSkills({ query: text }),
-  });
-
-  const canSubmit =
-    !busy &&
-    mode !== "browse" &&
-    (mode === "git" ? url.trim().length > 0 : localPath.trim().length > 0) &&
-    (globalScope || selectedRoots.length > 0);
-
-  const inputStyle = {
-    color: theme.colors.foreground,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    fontSize: theme.fontSize?.sm ?? 12,
-  } as const;
-
-  const useResult = (result: SkillSearchResult) => {
-    setMode("git");
-    setUrl(result.url);
-    setRef("");
-    setSubpath(result.subpath ?? "");
-  };
-
-  return (
-    <View style={{ padding: 12, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
-      <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, marginBottom: 8 }}>
-        Add a skill
-      </Text>
-      <View style={{ flexDirection: "row", marginBottom: 8 }}>
-        {(["browse", "git", "local"] as const).map((value) => (
-          <Pressable
-            key={value}
-            accessibilityRole="button"
-            onPress={() => setMode(value)}
-            style={{
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              borderRadius: 6,
-              marginRight: 8,
-              backgroundColor: mode === value ? theme.colors.accent ?? theme.colors.foreground : theme.colors.surface1,
-            }}
-          >
-            <Text
-              style={{
-                color: mode === value ? theme.colors.accentForeground : theme.colors.foreground,
-                fontSize: theme.fontSize?.sm ?? 12,
-              }}
-            >
-              {value === "browse" ? "Browse" : value === "git" ? "Git repo" : "Local folder"}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-      {mode === "browse" ? (
-        <View>
-          <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8 }}>
-            <TextInput
-              placeholder="Search online skill inventories"
-              placeholderTextColor={theme.colors.foregroundMuted}
-              value={query}
-              onChangeText={setQuery}
-              autoCapitalize="none"
-              autoCorrect={false}
-              onSubmitEditing={() => {
-                if (query.trim().length > 0) searchMutation.mutate(query.trim());
-              }}
-              style={{ flex: 1, ...inputStyle, marginRight: 6 }}
-            />
-            <Btn
-              title="Search"
-              theme={theme}
-              busy={searchMutation.isPending}
-              disabled={query.trim().length === 0}
-              onPress={() => searchMutation.mutate(query.trim())}
-            />
-          </View>
-          {searchMutation.isPending ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12, marginBottom: 6 }}>
-              Searching…
-            </Text>
-          ) : null}
-          {searchMutation.isError ? (
-            <Text style={{ color: theme.colors.statusDanger, fontSize: theme.fontSize?.sm ?? 12, marginBottom: 6 }}>
-              Search failed: {(searchMutation.error as Error).message}
-            </Text>
-          ) : null}
-          {searchMutation.data?.warnings?.length ? (
-            <Text style={{ color: theme.colors.statusWarning, fontSize: theme.fontSize?.sm ?? 12, marginBottom: 6 }}>
-              {searchMutation.data.warnings.join("; ")}
-            </Text>
-          ) : null}
-          <ScrollView style={{ maxHeight: 220, flexGrow: 0 }}>
-            {(searchMutation.data?.results ?? []).map((result) => (
-              <View
-                key={`${result.inventory}:${result.source}:${result.name}`}
-                style={{
-                  paddingVertical: 6,
-                  borderBottomWidth: 1,
-                  borderBottomColor: theme.colors.border,
-                }}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                  <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}>
-                    {result.name}
-                  </Text>
-                  <Btn title="Use" theme={theme} onPress={() => useResult(result)} />
-                </View>
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
-                  {result.source}
-                  {result.installs !== null ? ` · ${result.installs.toLocaleString()} installs` : ""}
-                </Text>
-              </View>
-            ))}
-            {searchMutation.isSuccess && (searchMutation.data?.results.length ?? 0) === 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12, paddingVertical: 6 }}>
-                No skills found. Try another query.
-              </Text>
-            ) : null}
-          </ScrollView>
-        </View>
-      ) : mode === "git" ? (
-        <View>
-          <TextInput
-            placeholder="https://github.com/owner/repo.git"
-            placeholderTextColor={theme.colors.foregroundMuted}
-            value={url}
-            onChangeText={setUrl}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={{
-              color: theme.colors.foreground,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              borderRadius: 6,
-              paddingHorizontal: 8,
-              paddingVertical: 6,
-              marginBottom: 6,
-              fontSize: theme.fontSize?.sm ?? 12,
-            }}
-          />
-          <View style={{ flexDirection: "row" }}>
-            <TextInput
-              placeholder="Branch or tag (optional)"
-              placeholderTextColor={theme.colors.foregroundMuted}
-              value={ref}
-              onChangeText={setRef}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={{
-                flex: 1,
-                color: theme.colors.foreground,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                borderRadius: 6,
-                paddingHorizontal: 8,
-                paddingVertical: 6,
-                marginRight: 6,
-                fontSize: theme.fontSize?.sm ?? 12,
-              }}
-            />
-            <TextInput
-              placeholder="Subpath (optional)"
-              placeholderTextColor={theme.colors.foregroundMuted}
-              value={subpath}
-              onChangeText={setSubpath}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={{
-                flex: 1,
-                color: theme.colors.foreground,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                borderRadius: 6,
-                paddingHorizontal: 8,
-                paddingVertical: 6,
-                fontSize: theme.fontSize?.sm ?? 12,
-              }}
-            />
-          </View>
-        </View>
-      ) : (
-        <TextInput
-          placeholder="/absolute/path/to/skill-folder (contains SKILL.md)"
-          placeholderTextColor={theme.colors.foregroundMuted}
-          value={localPath}
-          onChangeText={setLocalPath}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={{
-            color: theme.colors.foreground,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderRadius: 6,
-            paddingHorizontal: 8,
-            paddingVertical: 6,
-            fontSize: theme.fontSize?.sm ?? 12,
-          }}
-        />
-      )}
-      <Text
-        style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12, marginTop: 12, marginBottom: 6 }}
-      >
-        Install to
-      </Text>
-      <ScrollView style={{ maxHeight: 260, flexGrow: 0 }}>
-        <SettingsCard>
-          <SettingsSwitch
-            label="Global"
-            hint="Visible to every project."
-            value={globalScope}
-            onValueChange={setGlobalScope}
-          />
-          {projects.map((project) => (
-            <SettingsSwitch
-              key={project.id}
-              label={project.displayName}
-              value={selectedRoots.includes(project.rootPath)}
-              onValueChange={(value) =>
-                setSelectedRoots((roots) =>
-                  value ? [...roots, project.rootPath] : roots.filter((root) => root !== project.rootPath),
-                )
-              }
-            />
-          ))}
-        </SettingsCard>
-      </ScrollView>
-      {mode !== "browse" ? (
-        <View style={{ flexDirection: "row", marginTop: 8 }}>
-          <Btn
-            title="Add skill"
-            theme={theme}
-            busy={busy}
-            disabled={!canSubmit}
-            onPress={() =>
-              onAdd({
-                source:
-                  mode === "git"
-                    ? { kind: "git", url: url.trim(), ref: ref.trim() || undefined, subpath: subpath.trim() || undefined }
-                    : { kind: "local", path: localPath.trim() },
-                scope: globalScope
-                  ? { kind: "global" }
-                  : { kind: "projects", projectRoots: selectedRoots },
-                overwrite: false,
-              })
-            }
-          />
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -472,15 +172,26 @@ interface SkillSection {
   data: SkillEntry[];
 }
 
-export function SkillsScreen({ theme }: ScreenProps) {
+export function SkillsScreen(props: PluginScreenProps) {
+  return (
+    <ReducedMotionProvider>
+      <SkillsManager {...props} />
+    </ReducedMotionProvider>
+  );
+}
+
+function SkillsManager({ theme, layout }: PluginScreenProps) {
+  const { compact } = layout;
   const toast = useToast();
   const queryClient = useQueryClient();
   const [showAdd, setShowAdd] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState<SkillEntry | null>(null);
-  const [conflict, setConflict] = useState<{
-    source: { kind: "git"; url: string; ref?: string; subpath?: string } | { kind: "local"; path: string };
-    scope: { kind: "global" } | { kind: "projects"; projectRoots: string[] };
-  } | null>(null);
+  // The entry outlives `removeOpen` so the dialog keeps its text while it closes.
+  const [removeTarget, setRemoveTarget] = useState<SkillEntry | null>(null);
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const [conflict, setConflict] = useState<AddSkillInput | null>(null);
+  const [pending, setPending] = useState<PendingAction | null>(null);
+  // Rows switched off in this visit stay listed, so the switch can be flipped back.
+  const [keptRows, setKeptRows] = useState<ReadonlySet<string>>(new Set());
 
   const listSkills = useRpc(skillsListRpc);
   const addSkill = useRpc(skillAddRpc);
@@ -516,7 +227,7 @@ export function SkillsScreen({ theme }: ScreenProps) {
     mutationFn: removeSkill,
     onSuccess: (result) => {
       toast.show(result.warnings.length > 0 ? `Removed: ${result.warnings.join("; ")}` : "Removed");
-      setConfirmRemove(null);
+      setRemoveOpen(false);
       void invalidate();
     },
     onError: (error: Error) => toast.error(error.message),
@@ -526,9 +237,10 @@ export function SkillsScreen({ theme }: ScreenProps) {
     mutationFn: setEnabled,
     onSuccess: (result) => {
       if (result.warnings.length > 0) toast.show(result.warnings.join("; "));
-      void invalidate();
+      return invalidate();
     },
     onError: (error: Error) => toast.error(error.message),
+    onSettled: () => setPending(null),
   });
 
   const updateMutation = useMutation({
@@ -538,9 +250,10 @@ export function SkillsScreen({ theme }: ScreenProps) {
       const failed = result.results.filter((entry) => entry.status === "failed").length;
       if (failed > 0) toast.error(`${updated} updated, ${failed} failed`);
       else toast.show(updated > 0 ? `${updated} skill(s) updated` : "Everything up to date");
-      void invalidate();
+      return invalidate();
     },
     onError: (error: Error) => toast.error(error.message),
+    onSettled: () => setPending(null),
   });
 
   const adoptMutation = useMutation({
@@ -551,9 +264,10 @@ export function SkillsScreen({ theme }: ScreenProps) {
           ? `Adopted ${result.name}: ${result.warnings.join("; ")}`
           : `Adopted ${result.name}`,
       );
-      void invalidate();
+      return invalidate();
     },
     onError: (error: Error) => toast.error(error.message),
+    onSettled: () => setPending(null),
   });
 
   const busy =
@@ -590,14 +304,22 @@ export function SkillsScreen({ theme }: ScreenProps) {
           (entry) =>
             entry.locations.some(
               (location) => location.kind === "project" && location.projectRoot === project.rootPath,
-            ) || (unlocated(entry) && entry.scopeKind === "projects"),
+            ) ||
+            (entry.scopeKind === "projects" &&
+              (unlocated(entry) || keptRows.has(`${project.rootPath}:${entry.path}`))),
         ),
       });
     }
     return result;
-  }, [query.data]);
+  }, [query.data, keptRows]);
 
-  const onToggle = (entry: SkillEntry, enabled: boolean, scope: ScopeContext) => {
+  const entries = query.data?.entries ?? [];
+  const updateCount = entries.filter((entry) => entry.updateState === "available").length;
+  const hasManaged = entries.some((entry) => entry.managed);
+
+  const onToggle = (entry: SkillEntry, enabled: boolean, scope: ScopeContext, rowKey: string) => {
+    setPending({ kind: "toggle", rowKey, enabled });
+    if (!enabled) setKeptRows((rows) => new Set(rows).add(rowKey));
     toggleMutation.mutate({
       name: entry.name,
       enabled,
@@ -606,203 +328,191 @@ export function SkillsScreen({ theme }: ScreenProps) {
     });
   };
 
-  const onAdopt = (entry: SkillEntry) => {
-    adoptMutation.mutate({ name: entry.name, path: entry.path, locationDirs: entry.locations.map((location) => location.dir) });
+  const onAdopt = (entry: SkillEntry, rowKey: string) => {
+    setPending({ kind: "adopt", rowKey });
+    adoptMutation.mutate({
+      name: entry.name,
+      path: entry.path,
+      locationDirs: entry.locations.map((location) => location.dir),
+    });
   };
+
+  const closeAdd = () => {
+    setShowAdd(false);
+    setConflict(null);
+  };
+
+  const small = theme.fontSize?.sm ?? 12;
+  const gutter = compact ? 12 : 24;
+  const column = { width: "100%", maxWidth: CONTENT_WIDTH, alignSelf: "center", paddingHorizontal: gutter } as const;
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          paddingHorizontal: 12,
-          paddingVertical: 8,
-          borderBottomWidth: 1,
-          borderBottomColor: theme.colors.border,
-        }}
-      >
-        <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 20 }} numberOfLines={1}>
-          Skills
-        </Text>
-        <View style={{ flexDirection: "row" }}>
-          <Btn
-            title="Update all"
-            theme={theme}
-            disabled={busy}
-            onPress={() => updateMutation.mutate({})}
-          />
-          <Btn
-            title={showAdd ? "Close" : "Add skill"}
-            theme={theme}
-            onPress={() => setShowAdd((value) => !value)}
-          />
+      <View style={{ borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
+        <View style={{ ...column, flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10 }}>
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: theme.colors.foregroundMuted, fontSize: small }}>
+            {query.data
+              ? `${entries.length} skill${entries.length === 1 ? "" : "s"}${
+                  updateCount > 0 ? ` · ${updateCount} update${updateCount === 1 ? "" : "s"} available` : ""
+                }`
+              : ""}
+          </Text>
+          <Actions>
+            <Button
+              title="Update all"
+              icon="RefreshCw"
+              iconOnly={compact}
+              theme={theme}
+              compact={compact}
+              busy={updateMutation.isPending && pending === null}
+              blocked={busy}
+              disabled={!hasManaged}
+              onPress={() => updateMutation.mutate({})}
+            />
+            <Button
+              title="Add skill"
+              icon="Plus"
+              variant="primary"
+              theme={theme}
+              compact={compact}
+              onPress={() => setShowAdd(true)}
+            />
+          </Actions>
         </View>
       </View>
-      {showAdd ? (
-        <AddSkillForm
-          theme={theme}
-          projects={query.data?.projects ?? []}
-          onAdd={(input) => addMutation.mutate(input)}
-          busy={addMutation.isPending}
-        />
-      ) : null}
-      {query.data?.warnings?.length ? (
-        <Text
-          style={{
-            color: theme.colors.statusWarning,
-            fontSize: theme.fontSize?.sm ?? 12,
-            paddingHorizontal: 12,
-            paddingVertical: 4,
-          }}
-        >
+
+      {query.data?.warnings.length ? (
+        <Text style={{ ...column, color: theme.colors.statusWarning, fontSize: small, paddingTop: 12 }}>
           {query.data.warnings.join("; ")}
         </Text>
       ) : null}
+
       {query.isLoading ? (
-        <Text style={{ color: theme.colors.foregroundMuted, padding: 12 }}>Loading skills…</Text>
+        <Loading />
       ) : query.isError ? (
-        <Text style={{ color: theme.colors.statusDanger, padding: 12 }}>
-          Failed to list skills: {(query.error as Error).message}
-        </Text>
+        <View style={{ ...column, paddingTop: 24, gap: 12, alignItems: "flex-start" }}>
+          <Text style={{ color: theme.colors.statusDanger, fontSize: small }}>
+            Could not list skills: {query.error.message}
+          </Text>
+          <Button
+            title="Try again"
+            theme={theme}
+            compact={compact}
+            busy={query.isFetching}
+            onPress={() => void query.refetch()}
+          />
+        </View>
       ) : (
         <SectionList
           style={{ flex: 1 }}
-          contentContainerStyle={{ paddingBottom: 24 }}
+          contentContainerStyle={{ ...column, paddingBottom: 32 }}
           sections={sections}
+          stickySectionHeadersEnabled={false}
           keyExtractor={(entry) => entry.path}
           renderSectionHeader={({ section }) => (
             <View
-              style={{
-                flexDirection: "row",
-                alignItems: "baseline",
-                paddingHorizontal: 12,
-                paddingTop: 14,
-                paddingBottom: 4,
-                backgroundColor: theme.colors.surface0,
-              }}
+              style={{ flexDirection: "row", alignItems: "baseline", gap: 8, paddingTop: 24, paddingBottom: 8 }}
             >
-              <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600" }}>
-                {section.title}
-              </Text>
               <Text
+                accessibilityRole="header"
+                numberOfLines={1}
                 style={{
-                  color: theme.colors.foregroundMuted,
-                  fontSize: theme.fontSize?.sm ?? 12,
-                  marginLeft: 8,
+                  color: theme.colors.foreground,
+                  fontSize: theme.fontSize?.base ?? 14,
+                  fontWeight: "600",
+                  flexShrink: 1,
                 }}
               >
-                {section.data.length} skill{section.data.length === 1 ? "" : "s"}
+                {section.title}
+              </Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
+                {section.data.length === 0 ? "No skills" : section.data.length}
               </Text>
             </View>
           )}
-          renderItem={({ item, section }) => (
-            <SkillRow
-              entry={item}
-              scope={section.scope}
-              theme={theme}
-              onToggle={onToggle}
-              onUpdate={(name) => updateMutation.mutate({ names: [name] })}
-              onRemove={(entry) => setConfirmRemove(entry)}
-              onAdopt={onAdopt}
-              busy={busy}
-            />
-          )}
-          ListEmptyComponent={
-            <Text style={{ color: theme.colors.foregroundMuted, padding: 12 }}>
-              No skills found. Add one with a SKILL.md file.
-            </Text>
-          }
+          renderItem={({ item, index, section }) => {
+            const rowKey = `${section.key}:${item.path}`;
+            return (
+              <SkillRow
+                entry={item}
+                scope={section.scope}
+                theme={theme}
+                compact={compact}
+                first={index === 0}
+                last={index === section.data.length - 1}
+                pending={pending?.rowKey === rowKey ? pending : null}
+                blocked={busy}
+                onToggle={(enabled) => onToggle(item, enabled, section.scope, rowKey)}
+                onUpdate={() => {
+                  setPending({ kind: "update", rowKey });
+                  updateMutation.mutate({ names: [item.name] });
+                }}
+                onRemove={() => {
+                  setRemoveTarget(item);
+                  setRemoveOpen(true);
+                }}
+                onAdopt={() => onAdopt(item, rowKey)}
+              />
+            );
+          }}
           ListFooterComponent={
-            <Text
-              style={{
-                color: theme.colors.foregroundMuted,
-                fontSize: theme.fontSize?.sm ?? 11,
-                padding: 12,
-              }}
-            >
-              Global skills are visible to every workspace. A skill installed per workspace appears only in the
-              workspaces you selected. External skills must be adopted once (copy into the plugin's store) before they
-              can be toggled or updated; removing an external skill deletes its directory. Bundled Paseo skills are
-              managed by Paseo itself. Auto-update runs from Settings {"->"} Plugins {"->"} Skills manager.
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, paddingTop: 24 }}>
+              Adopt an external skill to switch it on or off and update it here. Automatic updates are in Settings
+              {" → "}Plugins{" → "}Skills manager.
             </Text>
           }
         />
       )}
-      {conflict ? (
-        <View
-          style={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: confirmRemove ? 96 : 0,
-            padding: 12,
-            backgroundColor: theme.colors.surface1,
-            borderTopWidth: 1,
-            borderTopColor: theme.colors.border,
-          }}
-        >
-          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            A managed skill with that name already exists. Replace it? Project install locations are merged so the
-            skill stays visible where it is today.
-          </Text>
-          <View style={{ flexDirection: "row" }}>
-            <Btn
-              title="Replace"
-              theme={theme}
-              destructive
-              busy={addMutation.isPending}
-              onPress={() => addMutation.mutate({ ...conflict, overwrite: true })}
-            />
-            <Btn title="Cancel" theme={theme} onPress={() => setConflict(null)} />
-          </View>
-        </View>
-      ) : null}
-      {confirmRemove ? (
-        <View
-          style={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 0,
-            padding: 12,
-            backgroundColor: theme.colors.surface1,
-            borderTopWidth: 1,
-            borderTopColor: theme.colors.border,
-          }}
-        >
-          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            Remove {confirmRemove.name}
-            {confirmRemove.managed ? "" : " (external)"}?
-          </Text>
-          <Text
-            numberOfLines={2}
-            style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 11, marginTop: 2 }}
-          >
-            {confirmRemove.managed
-              ? confirmRemove.path
-              : `Deletes every copy of this skill: real folders are removed, symlinks are only unlinked. One copy is ${confirmRemove.path}.`}
-          </Text>
-          <View style={{ flexDirection: "row" }}>
-            <Btn
-              title={confirmRemove.managed ? "Remove" : "Delete permanently"}
-              theme={theme}
-              destructive
-              busy={removeMutation.isPending}
-              onPress={() =>
-                removeMutation.mutate({
-                  name: confirmRemove.name,
-                  path: confirmRemove.managed ? confirmRemove.path : undefined,
-                  locationDirs: confirmRemove.locations.map((location) => location.dir),
-                  confirmExternal: !confirmRemove.managed,
-                })
-              }
-            />
-            <Btn title="Cancel" theme={theme} onPress={() => setConfirmRemove(null)} />
-          </View>
-        </View>
-      ) : null}
+
+      <Modal title="Add skill" open={showAdd} onOpenChange={(open) => (open ? setShowAdd(true) : closeAdd())}>
+        <Modal.Content scrollable={false} contentContainerStyle={{ flex: 1, minHeight: 0, padding: 0, gap: 0 }}>
+          <AddSkillForm
+            theme={theme}
+            compact={compact}
+            projects={query.data?.projects ?? []}
+            onAdd={(input) => addMutation.mutate(input)}
+            onCancel={closeAdd}
+            busy={addMutation.isPending}
+            conflict={conflict}
+            onDismissConflict={() => setConflict(null)}
+          />
+        </Modal.Content>
+      </Modal>
+
+      <Modal title={`Remove ${removeTarget?.name ?? "skill"}?`} open={removeOpen} onOpenChange={setRemoveOpen}>
+        <Modal.Content>
+          {removeTarget ? (
+            <>
+              <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14 }}>
+                {removeTarget.managed
+                  ? "This removes the skill from every place it is installed."
+                  : "This permanently deletes every copy of this skill. Real folders are deleted; symlinks are only unlinked."}
+              </Text>
+              <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
+                {removeTarget.path}
+              </Text>
+              <Actions>
+                <Button title="Cancel" theme={theme} compact={compact} onPress={() => setRemoveOpen(false)} />
+                <Button
+                  title={removeTarget.managed ? "Remove" : "Delete permanently"}
+                  variant="danger"
+                  theme={theme}
+                  compact={compact}
+                  busy={removeMutation.isPending}
+                  onPress={() =>
+                    removeMutation.mutate({
+                      name: removeTarget.name,
+                      path: removeTarget.managed ? removeTarget.path : undefined,
+                      locationDirs: removeTarget.locations.map((location) => location.dir),
+                      confirmExternal: !removeTarget.managed,
+                    })
+                  }
+                />
+              </Actions>
+            </>
+          ) : null}
+        </Modal.Content>
+      </Modal>
     </View>
   );
 }

@@ -2,8 +2,9 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
 import { SettingsCard, SettingsInput, SettingsSection, SettingsSwitch, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { skillsSettingsDefinition, type SkillsSettings } from "../shared/settings";
+import { Actions, Button, inputStyle } from "./controls";
 
 interface Draft {
   values: SkillsSettings;
@@ -14,7 +15,7 @@ interface Draft {
   rawInventories: string;
 }
 
-export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
+export function SkillsSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const settings = useSettings(skillsSettingsDefinition);
   const [draft, setDraft] = useState<Draft | null>(null);
   // SettingsInput owns its text, so a reset has to remount it.
@@ -28,15 +29,7 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
     }
   }, [draft, settings]);
 
-  const inputStyle = {
-    color: theme.colors.foreground,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    fontSize: theme.fontSize?.sm ?? 12,
-  } as const;
+  const field = inputStyle(theme, layout.compact);
 
   if (settings.status === "loading") {
     return (
@@ -47,31 +40,31 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
   }
   if (settings.status === "error") {
     return (
-      <View>
+      <View style={{ gap: 12 }}>
         <Text style={{ color: theme.colors.statusDanger }}>Settings error: {settings.error}</Text>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => void settings.reload()}
-          style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border, marginTop: 12, alignSelf: "flex-start" }}
-        >
-          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>Retry</Text>
-        </Pressable>
+        <Actions>
+          <Button
+            title="Retry"
+            theme={theme}
+            compact={layout.compact}
+            onPress={() => void settings.reload()}
+          />
+        </Actions>
       </View>
     );
   }
   if (settings.status === "invalid") {
     return (
-      <View>
+      <View style={{ gap: 12 }}>
         <Text style={{ color: theme.colors.statusDanger }}>Invalid stored settings: {settings.error}</Text>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            void settings.reset().then(() => setDraft(null));
-          }}
-          style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border, marginTop: 12, alignSelf: "flex-start" }}
-        >
-          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>Reset to defaults</Text>
-        </Pressable>
+        <Actions>
+          <Button
+            title="Reset to defaults"
+            theme={theme}
+            compact={layout.compact}
+            onPress={() => void settings.reset().then(() => setDraft(null))}
+          />
+        </Actions>
       </View>
     );
   }
@@ -139,7 +132,7 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
               value={editDraft.rawGlobalTargets}
               onChangeText={(text) => setDraft({ ...editDraft, rawGlobalTargets: text })}
               multiline
-              style={{ ...inputStyle, minHeight: 72 }}
+              style={{ ...field, minHeight: 72 }}
             />
           </View>
         </SettingsCard>
@@ -155,7 +148,7 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
               value={editDraft.rawProjectTargets}
               onChangeText={(text) => setDraft({ ...editDraft, rawProjectTargets: text })}
               multiline
-              style={{ ...inputStyle, minHeight: 72 }}
+              style={{ ...field, minHeight: 72 }}
             />
           </View>
         </SettingsCard>
@@ -171,15 +164,31 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
               value={editDraft.rawInventories}
               onChangeText={(text) => setDraft({ ...editDraft, rawInventories: text })}
               multiline
-              style={{ ...inputStyle, minHeight: 48 }}
+              style={{ ...field, minHeight: 48 }}
             />
           </View>
         </SettingsCard>
       </SettingsSection>
-      <View style={{ flexDirection: "row", gap: 12 }}>
-        <Pressable
-          accessibilityRole="button"
-          disabled={!canSave}
+      {settings.saveError ? <Text style={{ color: theme.colors.statusDanger }}>{settings.saveError}</Text> : null}
+      <Actions>
+        <Button
+          title="Reset"
+          theme={theme}
+          compact={layout.compact}
+          onPress={() => {
+            void settings.reset().then(() => {
+              setDraft(null);
+              setResetCount((count) => count + 1);
+            });
+          }}
+        />
+        <Button
+          title="Save"
+          variant="primary"
+          theme={theme}
+          compact={layout.compact}
+          busy={settings.saving}
+          disabled={!canSave && !settings.saving}
           onPress={() => {
             void settings
               .save(
@@ -195,38 +204,8 @@ export function SkillsSettingsScreen({ theme }: PluginSurfaceProps) {
                 if (saved) setDraft(null);
               });
           }}
-          style={{
-            paddingHorizontal: 12,
-            paddingVertical: 6,
-            borderRadius: 6,
-            backgroundColor: theme.colors.accent,
-            opacity: canSave ? 1 : 0.4,
-          }}
-        >
-          <Text style={{ color: theme.colors.accentForeground, fontSize: theme.fontSize?.sm ?? 12 }}>
-            {settings.saving ? "Saving…" : "Save"}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            void settings.reset().then(() => {
-              setDraft(null);
-              setResetCount((count) => count + 1);
-            });
-          }}
-          style={{
-            paddingHorizontal: 12,
-            paddingVertical: 6,
-            borderRadius: 6,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-          }}
-        >
-          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>Reset</Text>
-        </Pressable>
-      </View>
-      {settings.saveError ? <Text style={{ color: theme.colors.statusDanger }}>{settings.saveError}</Text> : null}
+        />
+      </Actions>
     </View>
   );
 }

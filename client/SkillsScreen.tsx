@@ -15,6 +15,7 @@ import {
 } from "../shared/contracts";
 import { AddSkillForm, type AddSkillInput } from "./AddSkillForm";
 import { Actions, Button, ReducedMotionProvider, Switch, Tag, type Theme } from "./controls";
+import { sourceLabel } from "./installed";
 
 /** The group a row is rendered in: the Global section or one workspace's section. */
 type ScopeContext = { kind: "global" } | { kind: "project"; projectRoot: string };
@@ -100,6 +101,13 @@ function SkillRow({
           {scope.kind === "project" && isGlobal ? <Tag label="Also global" theme={theme} /> : null}
           {updateAvailable ? <Tag label="Update available" tone="warning" theme={theme} /> : null}
         </View>
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="middle"
+          style={{ color: colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}
+        >
+          {sourceLabel(entry)}
+        </Text>
         {entry.description ? (
           <Text
             numberOfLines={compact ? 1 : 2}

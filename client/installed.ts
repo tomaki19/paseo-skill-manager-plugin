@@ -18,15 +18,35 @@ export function lastSegment(path: string): string {
 }
 
 /** Reduces https, ssh and scp-style URLs of one repository to the same "host/owner/repo". */
-export function repoKey(url: string): string {
+function repoPath(url: string): string {
   return url
     .trim()
-    .toLowerCase()
-    .replace(/^[a-z+]+:\/\//, "")
+    .replace(/^[a-z+]+:\/\//i, "")
     .replace(/^[^@/]+@/, "")
     .replace(/^([^/:]+):(?!\d+\/)/, "$1/")
     .replace(/\/+$/, "")
-    .replace(/\.git$/, "");
+    .replace(/\.git$/i, "");
+}
+
+/** `repoPath` for comparing: GitHub treats upper and lower case alike. */
+export function repoKey(url: string): string {
+  return repoPath(url).toLowerCase();
+}
+
+/** Where an installed skill comes from: "owner/repo" as in the Add skill list, or what is known instead. */
+export function sourceLabel(entry: SkillEntry): string {
+  switch (entry.source.kind) {
+    case "git":
+      return repoPath(entry.source.url).replace(/^github\.com\//i, "");
+    case "local":
+      return entry.source.path;
+    case "external":
+      return entry.path;
+    case "adopted":
+      return "Adopted, original source unknown";
+    case "bundled":
+      return "Included with Paseo";
+  }
 }
 
 export function gitCandidate(url: string, subpath: string): SkillCandidate | null {
@@ -65,10 +85,12 @@ export function describeInstalled(match: InstalledMatch, projects: ProjectSummar
     ...projects.filter((project) => isInstalledIn(match, project.rootPath)).map((project) => project.displayName),
   ];
   const where = places.length > 0 ? ` in ${places.join(", ")}` : match.entries.some((entry) => entry.locations.length > 0) ? "" : " but switched off";
+  const origin = match.entries.find((entry) => entry.source.kind === "git");
+  const from = origin ? ` from ${sourceLabel(origin)}` : "";
   const what =
     match.kind === "same"
       ? `${match.name} is already installed${where}.`
-      : `A skill named ${match.name} is already installed${where}. It may be a different skill.`;
+      : `A skill named ${match.name}${from} is already installed${where}. It may be a different skill.`;
 
   if (match.entries.some((entry) => entry.bundled)) return `${what} It comes with Paseo, so this name cannot be added.`;
   if (match.entries.some((entry) => entry.managed)) return `${what} You will be asked before it is replaced.`;

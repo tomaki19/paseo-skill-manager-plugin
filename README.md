@@ -36,7 +36,7 @@ Requires Paseo >= 0.23.2 and `git` on the daemon host for Git-sourced skills. Af
 
 ## Usage
 
-Open the **Skills** screen from the sidebar header row "Skills". Skills are grouped into a **Global** section and one section per workspace; a skill linked in several places appears in each of them.
+Open the **Skills** screen from the sidebar header row "Skills". Skills are grouped into a **Global** section and one section per workspace; a skill linked in several places appears in each of them. The line under each name shows its source: `owner/repo` for Git, otherwise its folder or how it got there.
 
 - The toolbar on the right holds **Update all** and **Add skill**. Each row keeps its actions on the right: update, remove, and a switch that turns the skill on or off. External skills show **Adopt** instead of the switch.
 - **Add skill** opens a dialog with three modes: **Browse** lists the 50 most installed skills, searches the online inventories configured in Settings, and a "Use" button turns a hit into a Git install; **Git repo** and **Local folder** take a manual source. Hits you already have are tagged **Installed** (same repository) or **Same name installed** (another or unknown source), and the form says where. Then choose Global and/or specific projects.
